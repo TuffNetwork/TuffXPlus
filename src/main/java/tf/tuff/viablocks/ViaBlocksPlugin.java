@@ -32,7 +32,6 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 
 	public static final String CLIENTBOUND_CHANNEL = "viablocks:data";
 	public static final String SERVERBOUND_CHANNEL = "viablocks:handshake";
-	public static final String SERVERBOUND_CHANNEL_LEGACY = "viablocks:handshake2";
 
 	static ViaBlocksPlugin instance;
 
@@ -49,7 +48,6 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 	private final Set<UUID> joinedPlayersCache = ConcurrentHashMap.newKeySet();
 
 	private boolean sendWelcomeBook;
-	private boolean supportLegacy;
 	private long updateBatchDelayTicks = 1L;
 
 	public ViaBlocksPlugin(TuffX plugin){
@@ -90,11 +88,6 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 	}
 
 	@Override
-	protected void onEnable() {
-		if (supportLegacy) plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, SERVERBOUND_CHANNEL_LEGACY, this);
-	}
-
-	@Override
 	protected void startup() {
 		this.chunkExecutor = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors()));
 		setupPlayerData();
@@ -113,10 +106,6 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 		this.updateBatchDelayTicks = "reduced".equalsIgnoreCase(mode) ? 10L : 1L;
 	}
 
-	@Override
-	protected void onDisable() {
-		if (supportLegacy) plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, SERVERBOUND_CHANNEL_LEGACY);
-	}
 	@Override
 	protected void shutdown() {
 		if (chunkExecutor != null) {
@@ -220,7 +209,7 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 	@Override
 	public void onPluginMessageReceived(String channel, Player player, byte[] message) {
 		if (!player.isOnline()) return;
-		if (!(SERVERBOUND_CHANNEL.equals(channel) || SERVERBOUND_CHANNEL_LEGACY.equals(channel))) return;
+		if (!SERVERBOUND_CHANNEL.equals(channel)) return;
 		if (!isEnabled() || blockListener == null) return;
 		if (!isPlayerEnabled(player)) {
 			debug("Received ViaBlocks handshake from player: " + player.getName() + ". Enabling custom blocks.");

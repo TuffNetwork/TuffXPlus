@@ -775,7 +775,8 @@ public class Y0Plugin extends SubPluginBase {
 	}
 
 	private void sendSingleBlockUpdate(Location loc, BlockData data) {
-		if (!isEnabled() || viaIds == null) return;
+		ViaBlockIds blockIds = viaIds;
+		if (!isEnabled() || blockIds == null) return;
 		try (ByteArrayOutputStream bout = new ByteArrayOutputStream(64);
 			 DataOutputStream out = new DataOutputStream(bout)) {
 
@@ -784,7 +785,7 @@ public class Y0Plugin extends SubPluginBase {
 			out.writeInt(loc.getBlockY());
 			out.writeInt(loc.getBlockZ());
 
-			int[] ld = viaIds.toLegacy(data);
+			int[] ld = blockIds.toLegacy(data);
 			out.writeShort((short) ((ld[1] << 12) | (ld[0] & 0xFFF)));
 			byte[] py = bout.toByteArray();
 
