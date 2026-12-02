@@ -30,7 +30,7 @@ public class TuffX extends JavaPlugin {
 	public TuffX(JavaPluginLoader loader, PluginDescriptionFile description, File dataFolder, File file) {
 		super(loader, description, dataFolder, file);
 	}
-	public TuffX() { super(); }
+	public TuffX() { }
 
 	@Override
 	public void onLoad() {
@@ -92,11 +92,11 @@ public class TuffX extends JavaPlugin {
 	}
 
 	private void setupRegistry() {
-		if (getConfig().getBoolean("registry.enabled", false)) {
+		if (getConfig().getBoolean("registry.enabled")) {
 			String url = getConfig().getString("registry.server-url");
 			String ws = getConfig().getString("registry.server");
 
-			if (ws != null && !ws.isEmpty() && !ws.equals("wss://urserverip.net")) {
+			if (ws != null && !ws.isEmpty() && !"wss://urserverip.net".equals(ws)) {
 				serverRegistry = new ServerRegistry(this, url, ws);
 				serverRegistry.connect();
 			}

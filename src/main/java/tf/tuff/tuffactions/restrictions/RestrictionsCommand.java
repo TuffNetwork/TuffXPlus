@@ -43,7 +43,7 @@ public class RestrictionsCommand extends CommandBase {
 		}
 		if (args.length == 0) return invalidUsage(sender, "'allow' or 'disallow' required.");
 
-		if (args[0].equalsIgnoreCase("disallow")) {
+		if ("disallow".equalsIgnoreCase(args[0])) {
 			if (!sender.hasPermission("tuffx.restrictions.command.disallow")) return noPermission(sender);
 			if (args.length < 2) return invalidUsage(sender, "Module name required.");
 			try {
@@ -59,7 +59,7 @@ public class RestrictionsCommand extends CommandBase {
 			}
 			sender.sendMessage("\u00A7aModule '%s' added to disallow list.".formatted(args[1]));
 			return true;
-		} else if (args[0].equalsIgnoreCase("allow")) {
+		} else if ("allow".equalsIgnoreCase(args[0])) {
 			if (!sender.hasPermission("tuffx.restrictions.command.allow")) return noPermission(sender);
 			if (args.length < 2) return invalidUsage(sender, "Module name required.");
 			try {
