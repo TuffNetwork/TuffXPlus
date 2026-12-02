@@ -1,20 +1,23 @@
 package tf.tuff.tuffactions.restrictions;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.logging.Level;
 
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.util.StringUtil;
 
 import tf.tuff.TuffX;
+import tf.tuff.base.CommandBase;
 
-public class RestrictionsCommand {
-	private final TuffX tuffx;
+public class RestrictionsCommand extends CommandBase {
 	private final Restrictions restrictions;
 
 	RestrictionsCommand(Restrictions restrictions, TuffX tuffx) {
+		super("restrictions", tuffx);
 		this.restrictions = restrictions;
-		this.tuffx = tuffx;
 	}
 	
 	private boolean error(CommandSender sender, String msg) {
@@ -28,11 +31,16 @@ public class RestrictionsCommand {
 		return error(sender, "Invalid usage. %s Use: /restrictions <allow|disallow> <module>".formatted(msg));
 	}
 	private boolean unknownError(CommandSender sender, Exception e) {
-		tuffx.getLogger().log(Level.SEVERE, "An unknown error occurred while executing a restrictions command", e);
+		tuffx.tuffActions.log(Level.SEVERE, "An unknown error occurred while executing a restrictions command", e);
 		return error(sender, "An unknown error has occurred. Check server logs.");
 	}
 
+	@Override
 	public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+		if (!restrictions.isEnabled()) {
+			sender.sendMessage("Restrictions are currently disabled.");
+			return true;
+		}
 		if (args.length == 0) return invalidUsage(sender, "'allow' or 'disallow' required.");
 
 		if (args[0].equalsIgnoreCase("disallow")) {
@@ -70,5 +78,28 @@ public class RestrictionsCommand {
 			return true;
 		}
 		return invalidUsage(sender, "Unknown option.");
+	}
+
+	@Override
+	public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
+		List<String> completions = new ArrayList<>();
+
+		if (args.length == 1) {
+			List<String> subcommands = new ArrayList<>();
+
+			if (sender.hasPermission("tuffx.restrictions.command.disallow")) subcommands.add("disallow");
+			if (sender.hasPermission("tuffx.restrictions.command.allow")) subcommands.add("allow");
+
+			StringUtil.copyPartialMatches(args[0], subcommands, completions);
+		} else if (args.length == 2) {
+			if ("allow".equalsIgnoreCase(args[0])) {
+				@SuppressWarnings("unchecked")
+				List<String> config = (List<String>) tuffx.getConfig().getList("restrictions.disallow");
+				StringUtil.copyPartialMatches(args[1], config, completions);
+			}
+		}
+
+		Collections.sort(completions);
+		return completions;
 	}
 }

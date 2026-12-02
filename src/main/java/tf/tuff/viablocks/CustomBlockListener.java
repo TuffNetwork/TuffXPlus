@@ -24,6 +24,9 @@ import org.bukkit.block.data.type.Door;
 import org.bukkit.block.data.Bisected;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 import org.bukkit.event.block.*;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
@@ -42,12 +45,12 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongList;
 
-public class CustomBlockListener {
+public class CustomBlockListener implements Listener {
 
 	public final ViaBlocksPlugin plugin;
-	private final VersionAdapter versionAdapter;
-	private final PaletteManager paletteManager;
-	private final EnumSet<Material> modernMaterials;
+	private VersionAdapter versionAdapter = null;
+	private PaletteManager paletteManager = null;
+	private EnumSet<Material> modernMaterials = null;
 	private ChunkInjector chunkInjector;
 	private static final long X_MASK = (1L << 26) - 1L;
 	private static final long Z_MASK = (1L << 26) - 1L;
@@ -72,23 +75,26 @@ public class CustomBlockListener {
 
 	private final Cache<Long, Integer> recentModernChanges;
 
-	public CustomBlockListener(ViaBlocksPlugin plugin, VersionAdapter versionAdapter, PaletteManager paletteManager) {
+	public CustomBlockListener(ViaBlocksPlugin plugin) {
 		this.plugin = plugin;
-		this.versionAdapter = versionAdapter;
-		this.paletteManager = paletteManager;
-		this.modernMaterials = versionAdapter.getModernMaterials();
 		this.blockDataIdCache = CacheBuilder.newBuilder()
-			.maximumSize(8000)
-			.expireAfterAccess(10, TimeUnit.MINUTES)
-			.build();
+				.maximumSize(8000)
+				.expireAfterAccess(10, TimeUnit.MINUTES)
+				.build();
 		this.chunkPacketCache = CacheBuilder.newBuilder()
-			.maximumSize(4096)
-			.expireAfterAccess(5, TimeUnit.MINUTES)
-			.build();
+				.maximumSize(4096)
+				.expireAfterAccess(5, TimeUnit.MINUTES)
+				.build();
 		this.recentModernChanges = CacheBuilder.newBuilder()
-			.maximumSize(10000)
-			.expireAfterWrite(5, TimeUnit.MINUTES)
-			.build();
+				.maximumSize(10000)
+				.expireAfterWrite(5, TimeUnit.MINUTES)
+				.build();
+	}
+
+	public void load() {
+		this.versionAdapter = plugin.getVersionAdapter();
+		this.paletteManager = plugin.getPaletteManager();
+		this.modernMaterials = plugin.getVersionAdapter().getModernMaterials();
 	}
 
 	public byte[] getCachedChunkData(String worldName, int x, int z) {
@@ -187,7 +193,8 @@ public class CustomBlockListener {
 		}
 	}
 
-	public void handlePlayerQuit(PlayerQuitEvent event) {
+	@EventHandler
+	public void onPlayerQuit(PlayerQuitEvent event) {
 		if (chunkInjector != null) {
 			chunkInjector.eject(event.getPlayer());
 		}
@@ -198,7 +205,8 @@ public class CustomBlockListener {
 		plugin.setPlayerEnabled(event.getPlayer(), false);
 	}
 
-	public void handleChunkLoad(ChunkLoadEvent event) {
+	@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+	public void onChunkLoad(ChunkLoadEvent event) {
 		if (!plugin.isEnabled() || !hasViaBlocksPlayersInWorld(event.getWorld())) return;
 		prepareChunkCache(event.getChunk());
 	}
@@ -408,7 +416,8 @@ public class CustomBlockListener {
 		return out.toByteArray();
 	}
 
-	public void handleBlockPlace(BlockPlaceEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockPlace(BlockPlaceEvent event) {
 		handleModernBlockChange(
 			event.getBlockReplacedState().getBlockData(),
 			event.getBlock().getBlockData(),
@@ -416,7 +425,8 @@ public class CustomBlockListener {
 		);
 	}
 
-	public void handleBlockBreak(BlockBreakEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockBreak(BlockBreakEvent event) {
 		Block block = event.getBlock();
 		BlockData data = block.getBlockData();
 		Location loc = block.getLocation();
@@ -434,7 +444,8 @@ public class CustomBlockListener {
 		}
 	}
 
-	public void handleBlockExplode(BlockExplodeEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockExplode(BlockExplodeEvent event) {
 		for (Block block : event.blockList()) {
 			handleModernBlockChange(
 				block.getBlockData(),
@@ -444,7 +455,8 @@ public class CustomBlockListener {
 		}
 	}
 
-	public void handleBlockFromTo(BlockFromToEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockFromTo(BlockFromToEvent event) {
 		Block destroyedBlock = event.getToBlock();
 		handleModernBlockChange(
 			destroyedBlock.getBlockData(),
@@ -453,7 +465,8 @@ public class CustomBlockListener {
 		);
 	}
 
-	public void handleBlockGrow(BlockGrowEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockGrow(BlockGrowEvent event) {
 		handleModernBlockChange(
 			event.getBlock().getBlockData(),
 			event.getNewState().getBlockData(),
@@ -461,7 +474,8 @@ public class CustomBlockListener {
 		);
 	}
 
-	public void handleBlockFade(BlockFadeEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockFade(BlockFadeEvent event) {
 		handleModernBlockChange(
 			event.getBlock().getBlockData(),
 			event.getNewState().getBlockData(),
@@ -469,7 +483,8 @@ public class CustomBlockListener {
 		);
 	}
 
-	public void handleBlockForm(BlockFormEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockForm(BlockFormEvent event) {
 		handleModernBlockChange(
 			event.getBlock().getBlockData(),
 			event.getNewState().getBlockData(),
@@ -477,7 +492,8 @@ public class CustomBlockListener {
 		);
 	}
 
-	public void handleBlockSpread(BlockSpreadEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockSpread(BlockSpreadEvent event) {
 		handleModernBlockChange(
 			event.getBlock().getBlockData(),
 			event.getNewState().getBlockData(),
@@ -485,7 +501,8 @@ public class CustomBlockListener {
 		);
 	}
 
-	public void handleBlockPhysics(BlockPhysicsEvent event) {
+	@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+	public void onBlockPhysics(BlockPhysicsEvent event) {
 		Block block = event.getBlock();
 		if (isModernMaterial(block.getType())) {
 			BlockData data = block.getBlockData();

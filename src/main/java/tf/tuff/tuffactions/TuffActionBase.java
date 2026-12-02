@@ -36,6 +36,13 @@ public abstract class TuffActionBase {
 		}
 		this.debugMode = plugin.getConfig().getBoolean(this.configPath+".debug");
 	}
+
+	public void onPluginDisable() {
+		if (!enabled) return;
+		disable();
+		enabled = false;
+	}
+
 	protected void enable(boolean wasEnabled) {
 		actsPlugin.info(name+" enabled.");
 	}
