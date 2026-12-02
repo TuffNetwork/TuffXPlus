@@ -85,12 +85,43 @@ public class TuffActions extends SubPluginBase {
 			in.readFully(actionBytes);
 			String action = new String(actionBytes, StandardCharsets.UTF_8);
 
+			// Validate action payloads
+
+			boolean state = false;
+			String item = null;
+			String blockName = null;
+			int amount = 0;
+			int hotbarSlot = 0;
+
+			if ("swimming_state".equals(action) || "elytra_state".equals(action)) {
+				if (in.available() < 1) return;
+				state = in.readBoolean();
+			} else if ("give_creative_item".equals(action)) {
+				if (in.available() < 1) return;
+				int itemLength = in.readUnsignedByte();
+				if (in.available() < itemLength + Integer.BYTES) return;
+				byte[] itemBytes = new byte[itemLength];
+				in.readFully(itemBytes);
+				item = new String(itemBytes, StandardCharsets.UTF_8);
+				amount = in.readInt();
+			} else if ("pick_viablock".equals(action)) {
+				if (in.available() < 1) return;
+				int blockLength = in.readUnsignedByte();
+				if (in.available() < blockLength + 1) return;
+				byte[] blockBytes = new byte[blockLength];
+				in.readFully(blockBytes);
+				blockName = new String(blockBytes, StandardCharsets.UTF_8);
+				hotbarSlot = in.readUnsignedByte();
+			}
+
+			// Only if payload is valid: mark as Tuff and continue
+
 			tuffPlayers.add(player.getUniqueId());
 
 			if ("swimming_state".equals(action)) {
-				swimmingManager.handleSwimState(player, in.readBoolean());
+				swimmingManager.handleSwimState(player, state);
 			} else if ("elytra_state".equals(action)) {
-				swimmingManager.handleElytraState(player, in.readBoolean());
+				swimmingManager.handleElytraState(player, state);
 			} else if ("swim_ready".equals(action)){
 				swimmingManager.handleSwimReady(player);
 			} else if ("creative_ready".equals(action)){
@@ -98,22 +129,10 @@ public class TuffActions extends SubPluginBase {
 			} else if ("give_creative_item".equals(action)){
 				if (!creativeManager.isEnabled()) return;
 				if (player.getGameMode() != GameMode.CREATIVE) return;
-				int itemLength = in.readUnsignedByte();
-				if (in.available() < itemLength + Integer.BYTES) return;
-				byte[] itemBytes = new byte[itemLength];
-				in.readFully(itemBytes);
-				String item = new String(itemBytes, StandardCharsets.UTF_8);
-				int amount = in.readInt();
 				creativeManager.handlePlaceholderTaken(player, item, amount);
 			} else if ("pick_viablock".equals(action)){
 				if (!creativeManager.isEnabled()) return;
 				if (player.getGameMode() != GameMode.CREATIVE) return;
-				int blockLength = in.readUnsignedByte();
-				if (in.available() < blockLength + 1) return;
-				byte[] blockBytes = new byte[blockLength];
-				in.readFully(blockBytes);
-				String blockName = new String(blockBytes, StandardCharsets.UTF_8);
-				int hotbarSlot = in.readUnsignedByte();
 				creativeManager.handlePickViablock(player, blockName, hotbarSlot);
 			} else if ("restrictions_ready".equals(action)) {
 				restrictions.handleRestrictionsReady(player);

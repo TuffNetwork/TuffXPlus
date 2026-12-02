@@ -1,11 +1,12 @@
 package tf.tuff.netty;
 
 import com.viaversion.viaversion.api.Via;
+import com.viaversion.viaversion.api.connection.UserConnection;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import org.bukkit.entity.Player;
 
-import java.util.UUID;
+import java.util.logging.Level;
 
 public abstract class BaseInjector {
 
@@ -21,8 +22,7 @@ public abstract class BaseInjector {
 	}
 
 	public void inject(Player player) {
-		UUID uuid = player.getUniqueId();
-		var viaConnection = Via.getAPI().getConnection(uuid);
+		UserConnection viaConnection = getViaConnection(player, "inject");
 		if (viaConnection == null) return;
 
 		Channel channel = viaConnection.getChannel();
@@ -58,8 +58,7 @@ public abstract class BaseInjector {
 	}
 
 	public void eject(Player player) {
-		UUID uuid = player.getUniqueId();
-		var viaConnection = Via.getAPI().getConnection(uuid);
+		UserConnection viaConnection = getViaConnection(player, "eject");
 		if (viaConnection == null) return;
 
 		Channel channel = viaConnection.getChannel();
@@ -72,6 +71,20 @@ public abstract class BaseInjector {
 				} catch (Exception e) {
 				}
 			});
+		}
+	}
+
+	private UserConnection getViaConnection(Player player, String operation) {
+		try {
+			var api = Via.getAPI();
+			if (api == null) {
+				player.getServer().getLogger().warning("Cannot " + operation + " packet handler for " + player.getName() + ": ViaVersion API is unavailable.");
+				return null;
+			}
+			return api.getConnection(player.getUniqueId());
+		} catch (IllegalArgumentException e) {
+			player.getServer().getLogger().log(Level.WARNING, "Cannot " + operation + " packet handler for " + player.getName() + ": ViaVersion API is unavailable.", e);
+			return null;
 		}
 	}
 }
