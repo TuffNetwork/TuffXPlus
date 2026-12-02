@@ -15,6 +15,7 @@ public abstract class SubPluginBase implements Listener, PluginMessageListener {
     /** Name used to identify this sub-plugin in log messages. */
     protected final String name;
     private boolean enabled;
+    private boolean activationComplete;
     private boolean debug;
 
     private boolean listenerEnabled = false;
@@ -116,15 +117,14 @@ public abstract class SubPluginBase implements Listener, PluginMessageListener {
      * Avoid overriding this method.
      */
 	public void onTuffXReload() {
-		boolean wasEnabled = isEnabled();
         loadConfig();
         if (!isEnabled()) {
-            if (wasEnabled) {
+            if (activationComplete) {
                 disable();
                 info(name + " is now disabled.");
             }
             return;
-        } else if (!wasEnabled) {
+        } else if (!activationComplete) {
             enable();
             return;
         }
@@ -142,7 +142,16 @@ public abstract class SubPluginBase implements Listener, PluginMessageListener {
      */
     protected void reload() {
         shutdown();
-        startup();
+        try {
+            startup();
+        } catch (RuntimeException | Error failure) {
+            try {
+                disable();
+            } catch (RuntimeException | Error cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
     }
 
     /**
@@ -167,7 +176,17 @@ public abstract class SubPluginBase implements Listener, PluginMessageListener {
      * Avoid overriding this method; override {@link #onEnable()} instead.
      */
     protected void enable() {
-		startup();
+        try {
+            startup();
+        } catch (RuntimeException | Error failure) {
+            try {
+                shutdown();
+            } catch (RuntimeException | Error cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+        activationComplete = true;
 
 		if (listenerEnabled) plugin.getServer().getPluginManager().registerEvents((listener == null) ? this : listener, plugin);
 
@@ -200,7 +219,7 @@ public abstract class SubPluginBase implements Listener, PluginMessageListener {
      * If overriding, be sure to call {@code super.onTuffXDisable()} after performing any cleanup.
      */
 	public void onTuffXDisable() {
-		if (this.enabled) disable();
+		if (activationComplete) disable();
 	}
 
     /**
@@ -216,8 +235,15 @@ public abstract class SubPluginBase implements Listener, PluginMessageListener {
 		if (clientBoundChannel != null) plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, clientBoundChannel);
 		if (serverBoundChannel != null) plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, serverBoundChannel);
 
-        onDisable();
-		shutdown();
+        try {
+            onDisable();
+        } finally {
+            try {
+                shutdown();
+            } finally {
+                activationComplete = false;
+            }
+        }
 
 		info(name + " has been disabled.");
 	}

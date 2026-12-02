@@ -740,6 +740,7 @@ public class Y0Plugin extends SubPluginBase {
 			final Location loc = block.getLocation();
 			final World world = loc.getWorld();
 			SchedulerCompat.runRegionLater(plugin, loc, () -> {
+				if (!isEnabled() || viaIds == null) return;
 				BlockData ud = world.getBlockData(loc);
 				sendSingleBlockUpdate(loc, ud);
 				invalidateChunkCache(world, loc.getBlockX(), loc.getBlockZ());
@@ -754,6 +755,7 @@ public class Y0Plugin extends SubPluginBase {
 			if (block.getY() >= 0) continue;
 			final Location loc = block.getLocation();
 			SchedulerCompat.runRegionLater(plugin, loc, () -> {
+				if (!isEnabled() || viaIds == null) return;
 				sendSingleBlockUpdate(loc, Material.AIR.createBlockData());
 				invalidateChunkCache(loc.getWorld(), loc.getBlockX(), loc.getBlockZ());
 			}, 1L);
@@ -765,6 +767,7 @@ public class Y0Plugin extends SubPluginBase {
 		final Block block = event.getToBlock();
 		if (block.getY() < 0) {
 			SchedulerCompat.runRegionLater(plugin, block.getLocation(), () -> {
+				if (!isEnabled() || viaIds == null) return;
 				sendSingleBlockUpdate(block.getLocation(), block.getBlockData());
 				invalidateChunkCache(block.getWorld(), block.getX(), block.getZ());
 			}, 1L);
@@ -772,6 +775,7 @@ public class Y0Plugin extends SubPluginBase {
 	}
 
 	private void sendSingleBlockUpdate(Location loc, BlockData data) {
+		if (!isEnabled() || viaIds == null) return;
 		try (ByteArrayOutputStream bout = new ByteArrayOutputStream(64);
 			 DataOutputStream out = new DataOutputStream(bout)) {
 

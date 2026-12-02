@@ -18,7 +18,7 @@ public class NetworkListener implements PacketListener {
 	public void onPacketSend(PacketSendEvent event) {
 		if (event.getPacketType() == PacketType.Play.Server.CHUNK_DATA) {
 			Player player = (Player) event.getPlayer();
-			if (player == null) return;
+			if (player == null || plugin.y0Plugin.chunkPacketListener == null) return;
 
 			WrapperPlayServerChunkData wrapper = new WrapperPlayServerChunkData(event);
 			int chunkX = wrapper.getColumn().getX();

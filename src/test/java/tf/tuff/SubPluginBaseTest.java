@@ -1,6 +1,7 @@
 package tf.tuff;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -102,6 +103,23 @@ class SubPluginBaseTest {
 		assertChannelsRegistered(false);
 	}
 
+	@Test
+	void failedStartupIsCleanedUpAndRetriedOnReload() {
+		ProbeSubPlugin subPlugin = new ProbeSubPlugin(plugin, true);
+		subPlugin.failStartup = true;
+
+		assertThrows(IllegalStateException.class, subPlugin::onTuffXEnable);
+
+		assertEquals(List.of("startup", "shutdown"), subPlugin.lifecycle);
+		assertChannelsRegistered(false);
+
+		subPlugin.failStartup = false;
+		subPlugin.onTuffXReload();
+
+		assertEquals(List.of("startup", "shutdown", "startup", "enable"), subPlugin.lifecycle);
+		assertChannelsRegistered(true);
+	}
+
 	private void assertChannelsRegistered(boolean registered) {
 		Messenger messenger = server.getMessenger();
 		assertEquals(registered, messenger.isOutgoingChannelRegistered(plugin, CHANNEL));
@@ -115,6 +133,7 @@ class SubPluginBaseTest {
 	private static final class ProbeSubPlugin extends SubPluginBase {
 		private final List<String> lifecycle = new ArrayList<>();
 		private boolean configuredEnabled;
+		private boolean failStartup;
 		private int eventCount;
 
 		private ProbeSubPlugin(TuffX plugin, boolean configuredEnabled) {
@@ -132,6 +151,7 @@ class SubPluginBaseTest {
 		@Override
 		protected void startup() {
 			lifecycle.add("startup");
+			if (failStartup) throw new IllegalStateException("startup failed");
 		}
 
 		@Override

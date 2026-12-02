@@ -73,7 +73,6 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 			}
 		}
 
-		if (blockListener != null) blockListener.clearCache();
 	}
 
 	@Override
@@ -99,6 +98,7 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 	protected void startup() {
 		this.chunkExecutor = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors()));
 		setupPlayerData();
+		this.blockListener.clearCache();
 		this.blockListener.load();
 	}
 

@@ -93,9 +93,14 @@ public class RestrictionsCommand extends CommandBase {
 			StringUtil.copyPartialMatches(args[0], subcommands, completions);
 		} else if (args.length == 2) {
 			if ("allow".equalsIgnoreCase(args[0])) {
-				@SuppressWarnings("unchecked")
-				List<String> config = (List<String>) tuffx.getConfig().getList("restrictions.disallow");
-				StringUtil.copyPartialMatches(args[1], config, completions);
+				List<?> configured = tuffx.getConfig().getList("restrictions.disallow");
+				if (configured != null) {
+					List<String> modules = new ArrayList<>();
+					for (Object entry : configured) {
+						if (entry instanceof String module) modules.add(module);
+					}
+					StringUtil.copyPartialMatches(args[1], modules, completions);
+				}
 			}
 		}
 

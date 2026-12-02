@@ -53,6 +53,7 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 
 		for (Player player : plugin.getServer().getOnlinePlayers()) {
 			if (!previouslyEnabledPlayers.contains(player.getUniqueId())) continue;
+			setPlayerEnabled(player.getUniqueId(), true);
 			entityInjector.inject(player);
 			sendPaletteToClient(player);
 		}
@@ -93,6 +94,7 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	protected void shutdown() {
 		entityMappingManager = null;
 		entityInjector = null;
+		viaEntitiesEnabledPlayers.clear();
 	}
 
 	@Override
