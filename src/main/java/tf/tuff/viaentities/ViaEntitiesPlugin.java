@@ -1,16 +1,19 @@
 package tf.tuff.viaentities;
 
-import tf.tuff.TuffX;
-import org.bukkit.entity.Player;
-
+import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.logging.Level;
 
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.player.PlayerQuitEvent;
+
+import tf.tuff.TuffX;
+import tf.tuff.base.SubPluginBase;
 import tf.tuff.util.SchedulerCompat;
 
-public final class ViaEntitiesPlugin {
+public final class ViaEntitiesPlugin extends SubPluginBase {
 
 	public static final String CLIENTBOUND_CHANNEL = "viaentities:data";
 	public static final String SERVERBOUND_CHANNEL = "entities:handshake";
@@ -19,71 +22,94 @@ public final class ViaEntitiesPlugin {
 
 	static ViaEntitiesPlugin instance;
 
-	public EntityMappingManager entityMappingManager;
+	public EntityMappingManager entityMappingManager = null;
 	private EntityInjector entityInjector;
-	private boolean enabled = true;
-	private boolean debug = false;
 	private int maxDistance = -1;
 
-	public TuffX plugin;
-
 	public ViaEntitiesPlugin(TuffX plugin) {
-		this.plugin = plugin;
+		super(plugin, "ViaEntities");
+		setListener(this);
+		setClientBoundChannel(CLIENTBOUND_CHANNEL);
+		setServerBoundChannel(SERVERBOUND_CHANNEL);
 	}
 
-	public void onTuffXReload() {
-		loadConfig();
-	}
-
-	private void loadConfig() {
-		enabled = plugin.getConfig().getBoolean("viaentities.viaentities-enabled");
-		debug = plugin.getConfig().getBoolean("viaentities.debug");
+	@Override
+	protected void loadConfig() {
+		setEnabled(plugin.getConfig().getBoolean("viaentities.viaentities-enabled"));
+		setDebug(plugin.getConfig().getBoolean("viaentities.debug"));
 		maxDistance = plugin.getConfig().getInt("viaentities.max-distance");
 	}
 
-	public boolean isDebug() {
-		return debug;
-	}
+	@Override
+	protected void reload() {
+		Set<UUID> previouslyEnabledPlayers = new HashSet<>(viaEntitiesEnabledPlayers);
+		for (Player player : plugin.getServer().getOnlinePlayers()) {
+			if (previouslyEnabledPlayers.contains(player.getUniqueId())) {
+				entityInjector.eject(player);
+			}
+		}
 
-	public void debug(String message) {
-		if (isDebug()) info(message);
-	}
+		super.reload();
 
-	public void log(Level level, String msg) {
-		plugin.getLogger().log(level, "[ViaEntities] "+msg);
-	}
-	public void info(String msg) {
-		log(Level.INFO, msg);
-	}
-
-	public void onTuffXEnable() {
-		instance = this;
-
-		loadConfig();
-
-		this.entityMappingManager = new EntityMappingManager();
-		this.entityInjector = new EntityInjector(this);
-
-		plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, CLIENTBOUND_CHANNEL);
-		plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, SERVERBOUND_CHANNEL, plugin);
-
-		if (enabled) {
-			info("ViaEntities enabled with " + entityMappingManager.getModernEntityCount() + " modern entities");
-		} else {
-			info("ViaEntities disabled in config");
+		for (Player player : plugin.getServer().getOnlinePlayers()) {
+			if (!previouslyEnabledPlayers.contains(player.getUniqueId())) continue;
+			setPlayerEnabled(player.getUniqueId(), true);
+			entityInjector.inject(player);
+			sendPaletteToClient(player);
 		}
 	}
 
-	public boolean isEnabled() {
-		return enabled;
+	@Override
+	public void onTuffXEnable() {
+		instance = this;
+		super.onTuffXEnable();
+	}
+
+	@Override
+	protected void startup() {
+		entityMappingManager = new EntityMappingManager();
+		entityInjector = new EntityInjector(this);
+	}
+
+	@Override
+	protected void onEnable() {
+		info("ViaEntities enabled with " + entityMappingManager.getModernEntityCount() + " modern entities");
+		for (Player player : plugin.getServer().getOnlinePlayers()) {
+			if (!viaEntitiesEnabledPlayers.contains(player.getUniqueId())) continue;
+			entityInjector.inject(player);
+			sendPaletteToClient(player);
+		}
+	}
+
+	@Override
+	protected void onDisable() {
+		for (Player player : plugin.getServer().getOnlinePlayers()) {
+			if (viaEntitiesEnabledPlayers.contains(player.getUniqueId()) && entityInjector != null) {
+				entityInjector.eject(player);
+			}
+		}
+	}
+
+	@Override
+	protected void shutdown() {
+		entityMappingManager = null;
+		entityInjector = null;
+		viaEntitiesEnabledPlayers.clear();
+	}
+
+	@Override
+	public void onTuffXDisable() {
+		super.onTuffXDisable();
+		viaEntitiesEnabledPlayers.clear();
 	}
 
 	public int getMaxDistance() {
 		return maxDistance;
 	}
 
-	public void handlePacket(Player player, byte[] message) {
-		if (!enabled) return;
+	@Override
+	public void onPluginMessageReceived(String channel, Player player, byte[] message) {
+		if (player == null || !player.isOnline() || !SERVERBOUND_CHANNEL.equals(channel) || !isEnabled()) return;
 		if (!isPlayerEnabled(player.getUniqueId())) {
 			debug("Received handshake from " + player.getName());
 			setPlayerEnabled(player.getUniqueId(), true);
@@ -107,14 +133,10 @@ public final class ViaEntitiesPlugin {
 		SchedulerCompat.sendPluginMessage(plugin, player, CLIENTBOUND_CHANNEL, out.toByteArray());
 	}
 
-	public void handlePlayerQuit(org.bukkit.event.player.PlayerQuitEvent event) {
-		entityInjector.eject(event.getPlayer());
+	@EventHandler
+	public void onPlayerQuit(PlayerQuitEvent event) {
+		if (entityInjector != null) entityInjector.eject(event.getPlayer());
 		viaEntitiesEnabledPlayers.remove(event.getPlayer().getUniqueId());
-	}
-
-	public void onTuffXDisable() {
-		plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, CLIENTBOUND_CHANNEL);
-		plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, SERVERBOUND_CHANNEL);
 	}
 
 	public boolean isPlayerEnabled(UUID playerId) {

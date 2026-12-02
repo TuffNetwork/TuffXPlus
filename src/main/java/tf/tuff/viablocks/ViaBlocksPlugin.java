@@ -8,12 +8,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.logging.Level;
 
 import org.bukkit.Material;
-import org.bukkit.World;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -29,60 +25,45 @@ import net.md_5.bungee.api.chat.hover.content.Text;
 import tf.tuff.viablocks.version.VersionAdapter;
 import tf.tuff.viablocks.version.modern.ModernAdapter;
 import tf.tuff.TuffX;
+import tf.tuff.base.SubPluginBase;
 import tf.tuff.util.SchedulerCompat;
 
-public final class ViaBlocksPlugin {
+public final class ViaBlocksPlugin extends SubPluginBase {
 
 	public static final String CLIENTBOUND_CHANNEL = "viablocks:data";
 	public static final String SERVERBOUND_CHANNEL = "viablocks:handshake";
 
-	public final Set<UUID> viaBlocksEnabledPlayers = ConcurrentHashMap.newKeySet();
-	public CustomBlockListener blockListener;
 	static ViaBlocksPlugin instance;
 
+	// Managers
+	public final Set<UUID> viaBlocksEnabledPlayers = ConcurrentHashMap.newKeySet();
+	public ExecutorService chunkExecutor = null;
+	private VersionAdapter versionAdapter = null;
+	private PaletteManager paletteManager = null;
+	private CustomBlockListener blockListener = null;
+
+	// Configuration
 	private File playerDataFile;
 	private FileConfiguration playerDataConfig;
 	private final Set<UUID> joinedPlayersCache = ConcurrentHashMap.newKeySet();
 
-	private boolean enabled;
-	private boolean debug;
 	private boolean sendWelcomeBook;
-
-	public VersionAdapter versionAdapter;
-
-	public PaletteManager paletteManager;
 	private long updateBatchDelayTicks = 1L;
-	public ExecutorService chunkExecutor;
-	public TuffX plugin;
 
 	public ViaBlocksPlugin(TuffX plugin){
-		this.plugin = plugin;
+		super(plugin, "ViaBlocks");
+		setClientBoundChannel(CLIENTBOUND_CHANNEL);
+		setServerBoundChannel(SERVERBOUND_CHANNEL);
 	}
 
-	public void onTuffXReload() {
+	@Override
+	protected void reload() {
 		Set<UUID> previouslyEnabledPlayers = ConcurrentHashMap.newKeySet();
 		previouslyEnabledPlayers.addAll(viaBlocksEnabledPlayers);
 
-		loadSyncSettings();
+		super.reload();
 
-		if (chunkExecutor != null) {
-			chunkExecutor.shutdownNow();
-		}
-		this.chunkExecutor = enabled
-			? Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors()))
-			: null;
-
-		if (playerDataFile == null) {
-			playerDataFile = new File(plugin.getDataFolder(), "players.yml");
-		}
-		playerDataConfig = YamlConfiguration.loadConfiguration(playerDataFile);
-
-		if (blockListener != null) {
-			blockListener.clearCache();
-		}
-
-		viaBlocksEnabledPlayers.clear();
-		if (enabled && blockListener != null) {
+		if (isEnabled() && blockListener != null) {
 			for (Player player : plugin.getServer().getOnlinePlayers()) {
 				if (!previouslyEnabledPlayers.contains(player.getUniqueId())) continue;
 				setPlayerEnabled(player, true);
@@ -90,77 +71,49 @@ public final class ViaBlocksPlugin {
 			}
 		}
 
-		info("ViaBlocks reloaded.");
 	}
 
+	@Override
 	public void onTuffXEnable() {
 		instance = this;
 
 		this.versionAdapter = new ModernAdapter();
-
 		this.paletteManager = new PaletteManager(this.versionAdapter);
+		this.blockListener = new CustomBlockListener(this);
+		setListener(blockListener);
 
-		plugin.saveDefaultConfig();
-		loadSyncSettings();
-		this.chunkExecutor = enabled
-			? Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors()))
-			: null;
+		new ViaBlocksCommand(plugin);
+
+		super.onTuffXEnable();
+	}
+
+	@Override
+	protected void startup() {
+		this.chunkExecutor = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors()));
 		setupPlayerData();
-
-
-		plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, CLIENTBOUND_CHANNEL);
-		plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, SERVERBOUND_CHANNEL, plugin);
-
-		this.blockListener = new CustomBlockListener(this, this.versionAdapter, this.paletteManager);
-
-		plugin.getCommand("viablocks").setExecutor(plugin);
-		if (enabled) {
-			info("ViaBlocks has been enabled successfully and is listening for client handshakes.");
-		} else {
-			info("ViaBlocks is disabled in config.");
-		}
+		this.blockListener.clearCache();
+		this.blockListener.load();
 	}
 
-	public void handlePacket(Player player, byte[] message) {
-		if (!isEnabled() || blockListener == null) return;
-		if (!isPlayerEnabled(player) && isEnabled()) {
-			debug("Received ViaBlocks handshake from player: " + player.getName() + ". Enabling custom blocks.");
-			setPlayerEnabled(player, true);
-
-			blockListener.onViaBlocksPlayerJoin(player);
-		}
-	}
-
-	public PaletteManager getPaletteManager() {
-		return this.paletteManager;
-	}
-
-	public long getUpdateBatchDelayTicks() {
-		return this.updateBatchDelayTicks;
-	}
-
-	private void loadSyncSettings() {
-		enabled = plugin.getConfig().getBoolean("viablocks.viablocks-enabled");
-		debug = plugin.getConfig().getBoolean("viablocks.debug");
+	@Override
+    protected void loadConfig() {
+		setEnabled(plugin.getConfig().getBoolean("viablocks.viablocks-enabled"));
+		setDebug(plugin.getConfig().getBoolean("viablocks.debug"));
 		sendWelcomeBook = plugin.getConfig().getBoolean("viablocks.send-welcome-book");
 
 		String mode = plugin.getConfig().getString("viablocks.sync-mode");
 		if (mode == null) mode = "normal";
-		this.updateBatchDelayTicks = mode.equalsIgnoreCase("reduced") ? 10L : 1L;
+		this.updateBatchDelayTicks = "reduced".equalsIgnoreCase(mode) ? 10L : 1L;
 	}
 
-	public void onTuffXDisable(){
-		plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, CLIENTBOUND_CHANNEL);
-		plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, SERVERBOUND_CHANNEL);
-
+	@Override
+	protected void shutdown() {
 		if (chunkExecutor != null) {
 			chunkExecutor.shutdownNow();
 			chunkExecutor = null;
 		}
 
 		viaBlocksEnabledPlayers.clear();
-
-		info("ViaBlocks has been disabled.");
 	}
 	private void setupPlayerData() {
 		playerDataFile = new File(plugin.getDataFolder(), "players.yml");
@@ -226,8 +179,8 @@ public final class ViaBlocksPlugin {
 		SchedulerCompat.runEntity(player, plugin, () -> player.openBook(book));
 	}
 
-	public boolean isEnabled() {
-		return enabled;
+	public long getUpdateBatchDelayTicks() {
+		return this.updateBatchDelayTicks;
 	}
 
 	public boolean isPlayerEnabled(Player player) {
@@ -243,73 +196,27 @@ public final class ViaBlocksPlugin {
 		}
 	}
 
+	public PaletteManager getPaletteManager() {
+		return this.paletteManager;
+	}
+	public VersionAdapter getVersionAdapter() {
+		return this.versionAdapter;
+	}
 	public CustomBlockListener getBlockListener() {
 		return this.blockListener;
 	}
 
-	public boolean onTuffXCommand(CommandSender sender, Command command, String label, String[] args) {
-		if (!(sender instanceof Player)) {
-			sender.sendMessage("This command can only be executed by a player.");
-			return true;
+	@Override
+	public void onPluginMessageReceived(String channel, Player player, byte[] message) {
+		if (!player.isOnline()) return;
+		if (!SERVERBOUND_CHANNEL.equals(channel)) return;
+		if (!isEnabled() || blockListener == null) return;
+		if (!isPlayerEnabled(player)) {
+			debug("Received ViaBlocks handshake from player: " + player.getName() + ". Enabling custom blocks.");
+			setPlayerEnabled(player, true);
+
+			blockListener.onViaBlocksPlayerJoin(player);
 		}
-		Player player = (Player) sender;
-		if (args.length > 0) {
-			if (args[0].equalsIgnoreCase("get")) {
-				if (!player.hasPermission("tuffx.viablocks.command.get")) {
-					player.sendMessage("\u00A7cYou do not have permission to use this command.");
-					return true;
-				}
-				this.versionAdapter.giveCustomBlocks(player);
-				player.sendMessage("\u00A7aYou have been given a set of custom blocks.");
-				return true;
-			} else if (args[0].equalsIgnoreCase("refresh")) {
-				if (!player.hasPermission("tuffx.viablocks.command.refresh")) {
-					player.sendMessage("\u00A7cYou do not have permission to use this command.");
-					return true;
-				}
-				if (!isEnabled() || blockListener == null) {
-					player.sendMessage("\u00A7cViaBlocks is disabled.");
-					return true;
-				}
-				player.sendMessage("\u00A7aRefreshing modern blocks in your view distance...");
-				World world = player.getWorld();
-				int viewDistance = this.versionAdapter.getClientViewDistance(player);
-				int playerChunkX = player.getLocation().getChunk().getX();
-				int playerChunkZ = player.getLocation().getChunk().getZ();
-				for (int x = -viewDistance; x <= viewDistance; x++) {
-					for (int z = -viewDistance; z <= viewDistance; z++) {
-						int chunkX = playerChunkX + x;
-						int chunkZ = playerChunkZ + z;
-						if (world.isChunkLoaded(chunkX, chunkZ)) {
-							blockListener.processChunkForSinglePlayer(world.getChunkAt(chunkX, chunkZ), player);
-						}
-					}
-				}
-				player.sendMessage("\u00A7aRefresh complete!");
-				return true;
-			}
-		}
-		player.sendMessage("\u00A7cInvalid usage. Use: /viablocks <get|refresh>");
-		return true;
 	}
 
-	public boolean isDebug() {
-		return debug;
-	}
-	public void debug(String message) {
-		if (isDebug()) info(message);
-	}
-
-	public void log(Level level, String msg, Throwable e) {
-		plugin.getLogger().log(level, "[ViaBlocks] "+msg, e);
-	}
-	public void log(Level level, String msg) {
-		plugin.getLogger().log(level, "[ViaBlocks] "+msg);
-	}
-	public void info(String msg) {
-		log(Level.INFO, msg);
-	}
-	public void severe(String msg) {
-		log(Level.SEVERE, msg);
-	}
 }
