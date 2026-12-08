@@ -1,9 +1,10 @@
 package tf.tuff;
 
+import java.net.URI;
+
 import org.bukkit.plugin.java.JavaPlugin;
 import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
-import java.net.URI;
 
 import tf.tuff.util.SchedulerCompat;
 
@@ -25,8 +26,7 @@ public class ServerRegistry {
 	}
 
 	private void doConnect() {
-		if (!running)
-			return;
+		if (!running) return;
 
 		try {
 			client = new WebSocketClient(new URI(wsUrl)) {
@@ -36,33 +36,27 @@ public class ServerRegistry {
 				}
 
 				@Override
-				public void onMessage(String msg) {
-				}
+				public void onMessage(String msg) {}
 
 				@Override
 				public void onClose(int code, String reason, boolean remote) {
-					if (running) {
+					if (running)
 						SchedulerCompat.runAsyncLater(p, ServerRegistry.this::doConnect, 100L);
-					}
 				}
 
 				@Override
-				public void onError(Exception e) {
-				}
+				public void onError(Exception e) {}
 			};
 			client.setConnectionLostTimeout(30);
 			client.connect();
 		} catch (Exception e) {
-			if (running) {
+			if (running)
 				SchedulerCompat.runAsyncLater(p, this::doConnect, 100L);
-			}
 		}
 	}
 
 	public void disconnect() {
 		running = false;
-		if (client != null) {
-			client.close();
-		}
+		if (client != null) client.close();
 	}
 }
