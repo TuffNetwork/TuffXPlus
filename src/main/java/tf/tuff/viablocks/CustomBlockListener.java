@@ -586,6 +586,10 @@ public class CustomBlockListener implements Listener {
 	}
 
 	private void flushPendingUpdates(UUID playerId, PendingBatch batch) {
+		if (!plugin.isEnabled()) {
+			pendingUpdates.remove(playerId, batch);
+			return;
+		}
 		if (!pendingUpdates.remove(playerId, batch) || batch.updates.isEmpty()) return;
 
 		Player player = plugin.plugin.getServer().getPlayer(playerId);
@@ -647,9 +651,13 @@ public class CustomBlockListener implements Listener {
 
 	public void clearCache() {
 		blockDataIdCache.invalidateAll();
-		pendingUpdates.clear();
+		clearPendingUpdates();
 		chunkPacketCache.invalidateAll();
 		recentModernChanges.invalidateAll();
+	}
+
+	void clearPendingUpdates() {
+		pendingUpdates.clear();
 	}
 
 	private void deliverCallback(Consumer<byte[]> callback, byte[] data) {

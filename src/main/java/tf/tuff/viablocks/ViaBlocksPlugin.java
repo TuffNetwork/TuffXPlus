@@ -108,6 +108,10 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 
 	@Override
 	protected void shutdown() {
+		if (blockListener != null) {
+			blockListener.clearPendingUpdates();
+		}
+
 		if (chunkExecutor != null) {
 			chunkExecutor.shutdownNow();
 			chunkExecutor = null;
