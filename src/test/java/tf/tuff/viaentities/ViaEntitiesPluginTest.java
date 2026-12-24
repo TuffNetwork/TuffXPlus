@@ -42,7 +42,7 @@ class ViaEntitiesPluginTest {
 	}
 
 	@Test
-	void handshakeTrackingSurvivesEnabledReloadOnly() throws IOException {
+	void handshakeTrackingSurvivesReloadAndTemporaryDisable() throws IOException {
 		Player player = server.addPlayer();
 		ViaEntitiesPlugin viaEntities = plugin.viaEntitiesPlugin;
 		UUID playerId = player.getUniqueId();
@@ -68,7 +68,7 @@ class ViaEntitiesPluginTest {
 		assertDoesNotThrow(viaEntities::onTuffXReload);
 		assertTrue(viaEntities.isEnabled());
 		assertNotNull(viaEntities.entityMappingManager);
-		assertFalse(viaEntities.isPlayerEnabled(playerId));
+		assertTrue(viaEntities.isPlayerEnabled(playerId));
 
 		assertDoesNotThrow(() ->
 				viaEntities.onPluginMessageReceived(
@@ -79,6 +79,21 @@ class ViaEntitiesPluginTest {
 
 		viaEntities.onTuffXDisable();
 		assertFalse(viaEntities.isPlayerEnabled(playerId));
+	}
+
+	@Test
+	void quitWhileDisabledPreventsRestoringSession() throws IOException {
+		Player player = server.addPlayer();
+		ViaEntitiesPlugin viaEntities = plugin.viaEntitiesPlugin;
+		viaEntities.onPluginMessageReceived(ViaEntitiesPlugin.SERVERBOUND_CHANNEL, player, handshake());
+
+		plugin.getConfig().set("viaentities.viaentities-enabled", false);
+		viaEntities.onTuffXReload();
+		server.getPluginManager().callEvent(new PlayerQuitEvent(player, ""));
+		plugin.getConfig().set("viaentities.viaentities-enabled", true);
+		viaEntities.onTuffXReload();
+
+		assertFalse(viaEntities.isPlayerEnabled(player.getUniqueId()));
 	}
 
 	@Test

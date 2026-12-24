@@ -1,12 +1,16 @@
 package tf.tuff.viaentities;
 
+import java.lang.ref.WeakReference;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 
 import tf.tuff.TuffX;
@@ -19,6 +23,18 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	public static final String SERVERBOUND_CHANNEL = "entities:handshake";
 
 	public final Set<UUID> viaEntitiesEnabledPlayers = ConcurrentHashMap.newKeySet();
+	private final Map<UUID, WeakReference<Player>> suspendedPlayers = new ConcurrentHashMap<>();
+	private final Listener suspendedSessionListener = new Listener() {
+		@EventHandler
+		public void onPlayerQuit(PlayerQuitEvent event) {
+			synchronized (ViaEntitiesPlugin.this) {
+				WeakReference<Player> suspended = suspendedPlayers.get(event.getPlayer().getUniqueId());
+				if (suspended != null && suspended.get() == event.getPlayer()) {
+					suspendedPlayers.remove(event.getPlayer().getUniqueId(), suspended);
+				}
+			}
+		}
+	};
 
 	static ViaEntitiesPlugin instance;
 
@@ -62,6 +78,7 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	@Override
 	public void onTuffXEnable() {
 		instance = this;
+		plugin.getServer().getPluginManager().registerEvents(suspendedSessionListener, plugin);
 		super.onTuffXEnable();
 	}
 
@@ -80,16 +97,22 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	protected void onEnable() {
 		info("ViaEntities enabled with " + entityMappingManager.getModernEntityCount() + " modern entities");
 		for (Player player : plugin.getServer().getOnlinePlayers()) {
+			WeakReference<Player> suspended = suspendedPlayers.get(player.getUniqueId());
+			if (suspended != null && suspended.get() == player && player.isOnline()) {
+				viaEntitiesEnabledPlayers.add(player.getUniqueId());
+			}
 			if (!viaEntitiesEnabledPlayers.contains(player.getUniqueId())) continue;
 			entityInjector.inject(player);
 			sendPaletteToClient(player);
 		}
+		suspendedPlayers.clear();
 	}
 
 	@Override
 	protected void onDisable() {
 		for (Player player : plugin.getServer().getOnlinePlayers()) {
 			if (viaEntitiesEnabledPlayers.contains(player.getUniqueId()) && entityInjector != null) {
+				suspendedPlayers.put(player.getUniqueId(), new WeakReference<>(player));
 				entityInjector.eject(player);
 			}
 		}
@@ -104,8 +127,13 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 
 	@Override
 	public synchronized void onTuffXDisable() {
-		super.onTuffXDisable();
-		viaEntitiesEnabledPlayers.clear();
+		try {
+			super.onTuffXDisable();
+		} finally {
+			HandlerList.unregisterAll(suspendedSessionListener);
+			viaEntitiesEnabledPlayers.clear();
+			suspendedPlayers.clear();
+		}
 	}
 
 	public int getMaxDistance() {

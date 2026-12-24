@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
@@ -15,14 +16,18 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.File;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.bukkit.ChunkSnapshot;
 import org.bukkit.Material;
@@ -33,12 +38,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.google.common.cache.Cache;
+import com.github.retrooper.packetevents.PacketEvents;
+import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder;
+import io.github.retrooper.packetevents.util.folia.FoliaScheduler;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
 import tf.tuff.TuffX;
+import tf.tuff.netty.ChunkInjector;
 
 class Y0PluginTest {
 	private ServerMock server;
@@ -92,16 +101,7 @@ class Y0PluginTest {
 		Y0Plugin y0 = plugin.y0Plugin;
 		plugin.getConfig().set("y0.enabled-worlds", List.of());
 		y0.onTuffXReload();
-		byte[] ready = "ready2".getBytes(StandardCharsets.UTF_8);
-		ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-		try (DataOutputStream out = new DataOutputStream(bytes)) {
-			out.writeInt(0);
-			out.writeInt(0);
-			out.writeInt(0);
-			out.writeByte(ready.length);
-			out.write(ready);
-		}
-		y0.onPluginMessageReceived(Y0Plugin.CHANNEL, player, bytes.toByteArray());
+		y0.onPluginMessageReceived(Y0Plugin.CHANNEL, player, readyHandshake());
 		assertFalse(y0.isPlayerReady(player));
 		readyPlayers(y0).add(player.getUniqueId());
 		Y0Plugin.WorldChunk key = new Y0Plugin.WorldChunk(player.getWorld().getName(), 100, 100);
@@ -110,30 +110,68 @@ class Y0PluginTest {
 		assertNull(y0.getY0DataForChunk(player, 100, 100));
 		plugin.getConfig().set("y0.enabled-worlds", List.of(player.getWorld().getName()));
 		y0.onTuffXReload();
+		initializeMappings(y0.viaIds, validMappings());
 		chunkCache(y0).put(key, new ObjectArrayList<>(List.of(new byte[] {1})));
 		assertArrayEquals(new byte[] {1}, y0.getY0DataForChunk(player, 100, 100));
 	}
 
 	@Test
 	void readySessionResumesAfterLiveDisableAndEnable() throws Exception {
-		Player player = server.addPlayer();
-		Player unreadyPlayer = server.addPlayer();
-		Y0Plugin y0 = plugin.y0Plugin;
-		readyPlayers(y0).add(player.getUniqueId());
+		Field scheduler = FoliaScheduler.class.getDeclaredField("entityScheduler");
+		scheduler.setAccessible(true);
+		Object previousScheduler = scheduler.get(null);
+		scheduler.set(null, null);
+		try {
+			PlayerMock player = new ReadyPlayer(server);
+			server.addPlayer(player);
+			Player unreadyPlayer = server.addPlayer();
+			Y0Plugin y0 = plugin.y0Plugin;
+			initializeMappings(y0.viaIds, validMappings());
+			AtomicInteger injections = new AtomicInteger();
+			y0.setChunkInjector(new ChunkInjector(plugin.viaBlocksPlugin.getBlockListener(), y0) {
+				@Override
+				public void inject(Player ignored) {
+					injections.incrementAndGet();
+				}
+			});
+			readyPlayers(y0).add(player.getUniqueId());
+			ViaBlockIds oldMappings = y0.viaIds;
 
-		plugin.getConfig().set("y0.y0-enabled", false);
-		y0.onTuffXReload();
-		assertFalse(y0.isPlayerReady(player));
-		plugin.getConfig().set("y0.y0-enabled", true);
-		y0.onTuffXReload();
-		assertTrue(y0.isPlayerReady(player));
-		assertFalse(y0.isPlayerReady(unreadyPlayer));
+			plugin.getConfig().set("y0.y0-enabled", false);
+			y0.onTuffXReload();
+			assertFalse(y0.isPlayerReady(player));
+			plugin.getConfig().set("y0.y0-enabled", true);
+			y0.onTuffXReload();
+			assertFalse(y0.isPlayerReady(player));
+			assertTrue(suspendedPlayers(y0).containsKey(player.getUniqueId()));
+			y0.onMappingsReady(oldMappings);
+			assertFalse(y0.isPlayerReady(player));
+			initializeMappings(y0.viaIds, validMappings());
+			assertFalse(y0.isPlayerReady(player));
+			var previousApi = PacketEvents.getAPI();
+			PacketEvents.setAPI(SpigotPacketEventsBuilder.buildNoCache(plugin));
+			try {
+				server.getScheduler().performTicks(3);
+				assertTrue(y0.isPlayerReady(player));
+				assertEquals(1, injections.get());
+				y0.onPluginMessageReceived(Y0Plugin.CHANNEL, player, readyHandshake());
+				assertEquals(2, injections.get());
+			} finally {
+				server.getScheduler().cancelTasks(plugin);
+				PacketEvents.setAPI(previousApi);
+			}
+			assertFalse(y0.isPlayerReady(unreadyPlayer));
+		} finally {
+			server.getScheduler().cancelTasks(plugin);
+			scheduler.set(null, previousScheduler);
+		}
 	}
 
 	@Test
 	void staleSessionIsNotRestoredForSameUuid() throws Exception {
 		PlayerMock player = server.addPlayer();
 		Y0Plugin y0 = plugin.y0Plugin;
+		initializeMappings(y0.viaIds, validMappings());
 		readyPlayers(y0).add(player.getUniqueId());
 		plugin.getConfig().set("y0.y0-enabled", false);
 		y0.onTuffXReload();
@@ -163,8 +201,9 @@ class Y0PluginTest {
 	}
 
 	@Test
-	void sectionPayloadHasCoordsBlockIdAndLight() throws IOException {
+	void sectionPayloadHasCoordsBlockIdAndLight() throws Exception {
 		Y0Plugin y0 = plugin.y0Plugin;
+		initializeMappings(y0.viaIds, validMappings());
 		BlockData stone = Material.STONE.createBlockData();
 		ChunkSnapshot snapshot = snapshot(stone);
 
@@ -219,6 +258,7 @@ class Y0PluginTest {
 	void chunkDataLookupRequiresReadyAndCombinesCachedSections() throws Exception {
 		Player player = server.addPlayer();
 		Y0Plugin y0 = plugin.y0Plugin;
+		initializeMappings(y0.viaIds, validMappings());
 		assertNull(y0.getY0DataForChunk(player, 100, 100));
 
 		readyPlayers(y0).add(player.getUniqueId());
@@ -232,6 +272,86 @@ class Y0PluginTest {
 		byte[] combined = y0.getY0DataForChunk(player, 100, 100);
 		assertArrayEquals(new byte[] {1, 2, 3, 4, 5}, combined);
 		assertSame(combined, y0.getY0DataForChunk(player, 100, 100));
+	}
+
+	@Test
+	void handshakeAndChunkEncodingWaitForMappings() throws Exception {
+		Player player = server.addPlayer();
+		Y0Plugin y0 = plugin.y0Plugin;
+		y0.onPluginMessageReceived(Y0Plugin.CHANNEL, player, readyHandshake());
+		assertFalse(y0.isPlayerReady(player));
+		assertTrue(suspendedPlayers(y0).containsKey(player.getUniqueId()));
+		assertThrows(IllegalStateException.class, () -> y0.createSectionPayload(
+			snapshot(Material.STONE.createBlockData()), 0, 0, -1, new Object2ObjectOpenHashMap<>()));
+
+		Y0Plugin.WorldChunk key = new Y0Plugin.WorldChunk(player.getWorld().getName(), 0, 0);
+		chunkCache(y0).put(key, new ObjectArrayList<>(List.of(new byte[] {1})));
+		initializeMappings(y0.viaIds, validMappings());
+		assertNull(chunkCache(y0).getIfPresent(key));
+		assertFalse(y0.isPlayerReady(player));
+		assertArrayEquals(new int[] {5, 2}, y0.viaIds.toLegacy("stone"));
+		chunkCache(y0).put(key, new ObjectArrayList<>(List.of(new byte[] {2})));
+		y0.onMappingsReady(y0.viaIds);
+		assertNotNull(chunkCache(y0).getIfPresent(key));
+	}
+
+	@Test
+	void failedMappingsDoNotActivatePendingPlayers() throws Exception {
+		Player player = server.addPlayer();
+		Y0Plugin y0 = plugin.y0Plugin;
+		suspendedPlayers(y0).put(player.getUniqueId(), new WeakReference<>(player));
+		initializeMappings(y0.viaIds, "not json");
+		assertFalse(y0.viaIds.isReady());
+		assertFalse(y0.isPlayerReady(player));
+		assertTrue(suspendedPlayers(y0).containsKey(player.getUniqueId()));
+		initializeMappings(y0.viaIds, "{\"blockstates\":{}}");
+		assertFalse(y0.viaIds.isReady());
+		assertFalse(y0.isPlayerReady(player));
+		ViaBlockIds failedMappings = y0.viaIds;
+		y0.onTuffXReload();
+		assertFalse(failedMappings == y0.viaIds);
+		initializeMappings(y0.viaIds, validMappings());
+		assertTrue(y0.viaIds.isReady());
+		assertTrue(suspendedPlayers(y0).containsKey(player.getUniqueId()));
+	}
+
+	private void initializeMappings(ViaBlockIds mappings, String contents) throws Exception {
+		server.getScheduler().cancelTasks(plugin);
+		Field field = ViaBlockIds.class.getDeclaredField("mappingsFile");
+		field.setAccessible(true);
+		File file = (File) field.get(mappings);
+		Files.writeString(file.toPath(), contents);
+		Method method = ViaBlockIds.class.getDeclaredMethod("initializeMappings");
+		method.setAccessible(true);
+		method.invoke(mappings);
+	}
+
+	private static String validMappings() {
+		return "{\"blockstates\":{\"stone\":[5,2],\"air\":[0,0]}}";
+	}
+
+	private static byte[] readyHandshake() throws IOException {
+		byte[] ready = "ready2".getBytes(StandardCharsets.UTF_8);
+		try (ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+			 DataOutputStream out = new DataOutputStream(bytes)) {
+			out.writeInt(0);
+			out.writeInt(0);
+			out.writeInt(0);
+			out.writeByte(ready.length);
+			out.write(ready);
+			return bytes.toByteArray();
+		}
+	}
+
+	public static class ReadyPlayer extends PlayerMock {
+		public ReadyPlayer(ServerMock server) {
+			super(server, "ready");
+		}
+
+		@Override
+		public int getClientViewDistance() {
+			return 0;
+		}
 	}
 
 	@SuppressWarnings("unchecked")

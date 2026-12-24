@@ -57,7 +57,8 @@ import tf.tuff.util.SchedulerCompat;
 public class Y0Plugin extends SubPluginBase {
 
 	public static final String CHANNEL = "eagler:below_y0";
-	public ViaBlockIds viaIds;
+	public volatile ViaBlockIds viaIds;
+	private volatile ViaBlockIds initializedMappings;
 
 	private volatile ObjectOpenHashSet<String> enabledWorlds;
 	private int processorThreadCount;
@@ -77,8 +78,6 @@ public class Y0Plugin extends SubPluginBase {
 	private final ThreadLocal<Object2ObjectOpenHashMap<BlockData, int[]>> threadChunkData = ThreadLocal.withInitial(() -> new Object2ObjectOpenHashMap<>(256));
 	private final ThreadLocal<ByteArrayOutputStream> threadOut = ThreadLocal.withInitial(() -> new ByteArrayOutputStream(8256));
 	private final ThreadLocal<byte[]> threadData = ThreadLocal.withInitial(() -> new byte[12288]);
-
-	private static final int[] EMPTY_LEGACY = {1, 0};
 
 	private static final Map<BlockData, Integer> emissionCache = new ConcurrentHashMap<>();
 	private static Method getLightEmissionMethod;
@@ -208,8 +207,14 @@ public class Y0Plugin extends SubPluginBase {
 
 	@Override
 	protected void reload() {
+		initializedMappings = null;
 		super.reload();
 		emissionCache.clear();
+		if (viaIds != null && viaIds.hasFailed()) {
+			viaIds = new ViaBlockIds(plugin);
+		} else if (viaIds != null && viaIds.isReady()) {
+			onMappingsReady(viaIds);
+		}
 	}
 
 	@Override
@@ -218,14 +223,23 @@ public class Y0Plugin extends SubPluginBase {
 		stopping = false;
 		chunkPacketListener = new ChunkPacketListener(this);
 		if (viaIds == null) viaIds = new ViaBlockIds(plugin);
+		if (viaIds.isReady()) onMappingsReady(viaIds);
+		info("Y0 enabled successfully in " + enabledWorlds.size() + " worlds.");
+	}
+
+	synchronized void onMappingsReady(ViaBlockIds mappings) {
+		if (!isEnabled() || viaIds != mappings || !mappings.isReady() || initializedMappings == mappings) return;
+		chunkCache.invalidateAll();
+		chunkCacheCombined.invalidateAll();
+		initializedMappings = mappings;
 		for (Map.Entry<UUID, WeakReference<Player>> entry : suspendedPlayers.entrySet()) {
 			Player player = entry.getValue().get();
-			if (player == null || !player.isOnline() || plugin.getServer().getPlayer(entry.getKey()) != player) continue;
-			readyPlayers.add(entry.getKey());
-			SchedulerCompat.runEntity(player, plugin, () -> resumePlayer(player));
+			if (player == null || !player.isOnline() || plugin.getServer().getPlayer(entry.getKey()) != player) {
+				suspendedPlayers.remove(entry.getKey(), entry.getValue());
+				continue;
+			}
+			SchedulerCompat.runEntity(player, plugin, () -> resumePlayer(player, mappings));
 		}
-		suspendedPlayers.clear();
-		info("Y0 enabled successfully in " + enabledWorlds.size() + " worlds.");
 	}
 
 	public record Coords(int x, int y, int z) {}
@@ -244,6 +258,7 @@ public class Y0Plugin extends SubPluginBase {
 
 	@Override
 	protected void onDisable() {
+		initializedMappings = null;
 		if (!stopping) {
 			for (UUID playerId : readyPlayers) {
 				Player player = plugin.getServer().getPlayer(playerId);
@@ -257,17 +272,26 @@ public class Y0Plugin extends SubPluginBase {
 	}
 
 	public boolean isPlayerReady(Player player) {
-		if (player == null) return false;
-		return isEnabled() && readyPlayers.contains(player.getUniqueId());
+		ViaBlockIds mappings = viaIds;
+		return player != null && isEnabled() && mappings != null && initializedMappings == mappings
+			&& readyPlayers.contains(player.getUniqueId());
 	}
 
-	private synchronized void resumePlayer(Player player) {
-		if (!player.isOnline() || !isPlayerReady(player)) return;
+	private synchronized void resumePlayer(Player player, ViaBlockIds mappings) {
+		if (!isEnabled() || viaIds != mappings || initializedMappings != mappings || !player.isOnline()
+				|| plugin.getServer().getPlayer(player.getUniqueId()) != player) return;
+		WeakReference<Player> suspended = suspendedPlayers.get(player.getUniqueId());
+		if (suspended == null || suspended.get() != player
+				|| !suspendedPlayers.remove(player.getUniqueId(), suspended)) return;
+		readyPlayers.add(player.getUniqueId());
 		boolean enabledWorld = enabledWorlds.contains(player.getWorld().getName());
-		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(enabledWorld));
-		if (!enabledWorld) return;
+		if (!enabledWorld) {
+			SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
+			return;
+		}
 		preCacheVisibleChunks(player);
 		if (chunkInjector != null) chunkInjector.inject(player);
+		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(true));
 		resendChunksInView(player);
 	}
 
@@ -306,18 +330,9 @@ public class Y0Plugin extends SubPluginBase {
 		switch (subchannel.toLowerCase()) {
 			case "ready2":
 				debug("Player " + player.getName() + " is READY.");
-				readyPlayers.add(player.getUniqueId());
-				if (enabledWorlds.contains(player.getWorld().getName())) {
-					readyPlayers.add(player.getUniqueId());
-					preCacheVisibleChunks(player);
-					if (chunkInjector != null) {
-						chunkInjector.inject(player);
-					}
-					SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(true));
-					resendChunksInView(player);
-				} else {
-					SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
-				}
+				suspendedPlayers.put(player.getUniqueId(), new WeakReference<>(player));
+				ViaBlockIds mappings = viaIds;
+				if (mappings != null && initializedMappings == mappings) resumePlayer(player, mappings);
 				break;
 			case "use_on_block":
 				break;
@@ -493,6 +508,9 @@ public class Y0Plugin extends SubPluginBase {
 					}
 				} catch (IOException e) {
 					severe("Payload creation failed: " + e.getMessage());
+				} catch (IllegalStateException e) {
+					debug("Stopped chunk processing: " + e.getMessage());
+					return;
 				}
 			}
 			chunkCache.put(k, pp);
@@ -657,6 +675,9 @@ public class Y0Plugin extends SubPluginBase {
 				byte[] cb = buildCombined(pp);
 				if (cb != null) chunkCacheCombined.put(k, cb);
 				callback.accept(cb);
+			} catch (IllegalStateException e) {
+				debug("Stopped chunk processing: " + e.getMessage());
+				callback.accept(null);
 			} catch (Exception e) {
 				callback.accept(null);
 			}
@@ -669,6 +690,10 @@ public class Y0Plugin extends SubPluginBase {
 			chunkInjector.eject(event.getPlayer());
 		}
 		readyPlayers.remove(event.getPlayer().getUniqueId());
+		WeakReference<Player> suspended = suspendedPlayers.get(event.getPlayer().getUniqueId());
+		if (suspended != null && suspended.get() == event.getPlayer()) {
+			suspendedPlayers.remove(event.getPlayer().getUniqueId(), suspended);
+		}
 	}
 
 	@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -709,6 +734,10 @@ public class Y0Plugin extends SubPluginBase {
 	}
 
 	byte[] createSectionPayload(ChunkSnapshot s, int x, int z, int sy, Object2ObjectOpenHashMap<BlockData, int[]> c) throws IOException {
+		ViaBlockIds mappings = viaIds;
+		if (!isEnabled() || mappings == null || initializedMappings != mappings) {
+			throw new IllegalStateException("Y0 block mappings are not initialized");
+		}
 		// Ensure thread-local buffer is exactly 12,288 bytes to prevent overflow
 		byte[] bd = threadData.get();
 		Arrays.fill(bd, (byte) 0);
@@ -726,7 +755,7 @@ public class Y0Plugin extends SubPluginBase {
 					int[] ld = c.get(blkData); // Fast map lookup
 
 					if (ld == null) { // Avoid getOrDefault overhead
-						ld = (viaIds != null) ? viaIds.toLegacy(blkData) : EMPTY_LEGACY;
+						ld = mappings.toLegacy(blkData);
 						c.put(blkData, ld);
 					}
 
@@ -823,7 +852,7 @@ public class Y0Plugin extends SubPluginBase {
 
 	private void sendSingleBlockUpdate(Location loc, BlockData data) {
 		ViaBlockIds blockIds = viaIds;
-		if (!isEnabled() || blockIds == null) return;
+		if (!isEnabled() || blockIds == null || initializedMappings != blockIds) return;
 		try (ByteArrayOutputStream bout = new ByteArrayOutputStream(64);
 			 DataOutputStream out = new DataOutputStream(bout)) {
 
