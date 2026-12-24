@@ -22,6 +22,10 @@ public class ViaBlocksCommand extends CommandBase {
 
 	@Override
 	public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+		if (requiresCommandPermission() && !sender.hasPermission("tuffx.viablocks.command")) {
+			sender.sendMessage("\u00A7cYou do not have permission to use this command.");
+			return true;
+		}
 		if (!viaBlks.isEnabled()) {
 			sender.sendMessage("\u00A7cViaBlocks is currently disabled.");
 			return true;
@@ -70,6 +74,7 @@ public class ViaBlocksCommand extends CommandBase {
 	@Override
 	public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
 		List<String> completions = new ArrayList<>();
+		if (requiresCommandPermission() && !sender.hasPermission("tuffx.viablocks.command")) return completions;
 		if (!(sender instanceof Player)) return completions;
 
 		if (args.length == 1) {
@@ -82,6 +87,10 @@ public class ViaBlocksCommand extends CommandBase {
 		}
 		Collections.sort(completions);
 		return completions;
+	}
+
+	private boolean requiresCommandPermission() {
+		return tuffx.getConfig().getBoolean("viablocks.require-command-permission", true);
 	}
 
 }

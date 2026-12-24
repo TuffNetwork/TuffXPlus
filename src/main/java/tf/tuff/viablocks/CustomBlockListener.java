@@ -194,14 +194,15 @@ public class CustomBlockListener implements Listener {
 
 	@EventHandler
 	public void onPlayerQuit(PlayerQuitEvent event) {
-		if (chunkInjector != null) {
-			chunkInjector.eject(event.getPlayer());
-		}
+		synchronized (plugin) {
+			if (chunkInjector != null) {
+				chunkInjector.eject(event.getPlayer());
+			}
 
-		UUID playerId = event.getPlayer().getUniqueId();
-		pendingUpdates.remove(playerId);
-		plugin.viaBlocksEnabledPlayers.remove(playerId);
-		plugin.setPlayerEnabled(event.getPlayer(), false);
+			UUID playerId = event.getPlayer().getUniqueId();
+			pendingUpdates.remove(playerId);
+			plugin.setPlayerEnabled(event.getPlayer(), false);
+		}
 	}
 
 	@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

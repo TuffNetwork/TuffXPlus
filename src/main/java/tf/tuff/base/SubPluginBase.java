@@ -14,7 +14,7 @@ public abstract class SubPluginBase implements Listener, PluginMessageListener {
     public final TuffX plugin;
     /** Name used to identify this sub-plugin in log messages. */
     protected final String name;
-    private boolean enabled;
+    private volatile boolean enabled;
     private boolean activationComplete;
     private boolean debug;
 

@@ -41,7 +41,7 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	}
 
 	@Override
-	protected void reload() {
+	protected synchronized void reload() {
 		Set<UUID> previouslyEnabledPlayers = new HashSet<>(viaEntitiesEnabledPlayers);
 		for (Player player : plugin.getServer().getOnlinePlayers()) {
 			if (previouslyEnabledPlayers.contains(player.getUniqueId())) {
@@ -63,6 +63,11 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	public void onTuffXEnable() {
 		instance = this;
 		super.onTuffXEnable();
+	}
+
+	@Override
+	public synchronized void onTuffXReload() {
+		super.onTuffXReload();
 	}
 
 	@Override
@@ -98,7 +103,7 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	}
 
 	@Override
-	public void onTuffXDisable() {
+	public synchronized void onTuffXDisable() {
 		super.onTuffXDisable();
 		viaEntitiesEnabledPlayers.clear();
 	}
@@ -108,7 +113,7 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	}
 
 	@Override
-	public void onPluginMessageReceived(String channel, Player player, byte[] message) {
+	public synchronized void onPluginMessageReceived(String channel, Player player, byte[] message) {
 		if (player == null || !player.isOnline() || !SERVERBOUND_CHANNEL.equals(channel) || !isEnabled()) return;
 		if (!isPlayerEnabled(player.getUniqueId())) {
 			debug("Received handshake from " + player.getName());
@@ -134,7 +139,7 @@ public final class ViaEntitiesPlugin extends SubPluginBase {
 	}
 
 	@EventHandler
-	public void onPlayerQuit(PlayerQuitEvent event) {
+	public synchronized void onPlayerQuit(PlayerQuitEvent event) {
 		if (entityInjector != null) entityInjector.eject(event.getPlayer());
 		viaEntitiesEnabledPlayers.remove(event.getPlayer().getUniqueId());
 	}

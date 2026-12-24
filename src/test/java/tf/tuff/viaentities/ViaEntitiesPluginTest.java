@@ -11,6 +11,9 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -116,6 +119,34 @@ class ViaEntitiesPluginTest {
 		server.getPluginManager().callEvent(new PlayerQuitEvent(player, ""));
 
 		assertFalse(viaEntities.isPlayerEnabled(playerId));
+	}
+
+	@Test
+	void handshakeWaitsForReloadTransition() throws Exception {
+		Player player = server.addPlayer();
+		ViaEntitiesPlugin viaEntities = plugin.viaEntitiesPlugin;
+		byte[] payload = handshake();
+		var executor = Executors.newSingleThreadExecutor();
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch completed = new CountDownLatch(1);
+		try {
+			java.util.concurrent.Future<?> future;
+			synchronized (viaEntities) {
+				future = executor.submit(() -> {
+					started.countDown();
+					viaEntities.onPluginMessageReceived(ViaEntitiesPlugin.SERVERBOUND_CHANNEL, player, payload);
+					completed.countDown();
+				});
+				assertTrue(started.await(5, TimeUnit.SECONDS));
+				assertFalse(completed.await(200, TimeUnit.MILLISECONDS));
+				viaEntities.onTuffXReload();
+			}
+			assertTrue(completed.await(5, TimeUnit.SECONDS));
+			future.get(5, TimeUnit.SECONDS);
+			assertTrue(viaEntities.isPlayerEnabled(player.getUniqueId()));
+		} finally {
+			executor.shutdownNow();
+		}
 	}
 
 	private static byte[] handshake() throws IOException {

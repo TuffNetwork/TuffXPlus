@@ -7,6 +7,7 @@
 ![preview](./img/showcase.png)
 
 TuffX+ is a single, unified plugin that combines:
+
 - Below Y0 *[previousely TuffX]* (Below Y0 support for modern world depth)
 - ViaBlocks (custom block palette + chunk updates for modern blocks)
 - ViaEntities (modern entity sync without nametags)
@@ -17,6 +18,7 @@ TuffX+ is a single, unified plugin that combines:
 ## Installation
 
 ### Requirements
+
 - Java 17+
 - Spigot/Paper/Folia 1.18+
 - [ViaVersion](https://hangar.papermc.io/ViaVersion/ViaVersion) and [ViaBackwards](https://hangar.papermc.io/ViaVersion/ViaBackwards) (on the *backend* server *only*; not proxy)
@@ -38,6 +40,7 @@ It is highly recommended to install [AxSmithing](https://hangar.papermc.io/Artil
 ---
 
 ## Features
+
 - Below Y0: sends extra chunk data for Y < 0 so TuffX client can see and interact with modern world depth.
 - ViaBlocks: synchronizes modern block states to TuffX client with a custom palette.
 - ViaEntities: syncs modern entities to TuffX client without nametags.
@@ -46,6 +49,7 @@ It is highly recommended to install [AxSmithing](https://hangar.papermc.io/Artil
 - Optional server registry over WebSocket (for discovery).
 
 ## Commands
+
 - `/tuffx reload` - reload the config
 - `/viablocks get` - give a set of custom blocks (creative)
 - `/viablocks refresh` - resend ViaBlocks data in view distance
@@ -53,13 +57,17 @@ It is highly recommended to install [AxSmithing](https://hangar.papermc.io/Artil
 - `/restrictions allow` - remove a module from the disallow list and send an update
 
 ## Permissions
+
 - `tuffx.reload`
+- `tuffx.viablocks.command` (required unless `viablocks.require-command-permission` is false)
 - `tuffx.viablocks.command.get`
 - `tuffx.viablocks.command.refresh`
+- `tuffx.restrictions.command` (required when `restrictions.require-command-permission` is true)
 - `tuffx.restrictions.command.disallow`
 - `tuffx.restrictions.command.allow`
 
 ## Compiling
+
 ```sh
 git clone https://github.com/TuffNetwork/TuffXPlus.git
 cd TuffXPlus

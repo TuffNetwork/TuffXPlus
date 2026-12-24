@@ -57,7 +57,7 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 	}
 
 	@Override
-	protected void reload() {
+	protected synchronized void reload() {
 		Set<UUID> previouslyEnabledPlayers = ConcurrentHashMap.newKeySet();
 		previouslyEnabledPlayers.addAll(viaBlocksEnabledPlayers);
 
@@ -85,6 +85,16 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 		new ViaBlocksCommand(plugin);
 
 		super.onTuffXEnable();
+	}
+
+	@Override
+	public synchronized void onTuffXReload() {
+		super.onTuffXReload();
+	}
+
+	@Override
+	public synchronized void onTuffXDisable() {
+		super.onTuffXDisable();
 	}
 
 	@Override
@@ -211,7 +221,7 @@ public final class ViaBlocksPlugin extends SubPluginBase {
 	}
 
 	@Override
-	public void onPluginMessageReceived(String channel, Player player, byte[] message) {
+	public synchronized void onPluginMessageReceived(String channel, Player player, byte[] message) {
 		if (!player.isOnline()) return;
 		if (!SERVERBOUND_CHANNEL.equals(channel)) return;
 		if (!isEnabled() || blockListener == null) return;

@@ -37,6 +37,7 @@ public class RestrictionsCommand extends CommandBase {
 
 	@Override
 	public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+		if (requiresCommandPermission() && !sender.hasPermission("tuffx.restrictions.command")) return noPermission(sender);
 		if (!restrictions.isEnabled()) {
 			sender.sendMessage("Restrictions are currently disabled.");
 			return true;
@@ -83,6 +84,8 @@ public class RestrictionsCommand extends CommandBase {
 	@Override
 	public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
 		List<String> completions = new ArrayList<>();
+		if (requiresCommandPermission() && !sender.hasPermission("tuffx.restrictions.command")) return completions;
+		if (!restrictions.isEnabled()) return completions;
 
 		if (args.length == 1) {
 			List<String> subcommands = new ArrayList<>();
@@ -92,7 +95,7 @@ public class RestrictionsCommand extends CommandBase {
 
 			StringUtil.copyPartialMatches(args[0], subcommands, completions);
 		} else if (args.length == 2) {
-			if ("allow".equalsIgnoreCase(args[0])) {
+			if ("allow".equalsIgnoreCase(args[0]) && sender.hasPermission("tuffx.restrictions.command.allow")) {
 				List<?> configured = tuffx.getConfig().getList("restrictions.disallow");
 				if (configured != null) {
 					List<String> modules = new ArrayList<>();
@@ -106,5 +109,9 @@ public class RestrictionsCommand extends CommandBase {
 
 		Collections.sort(completions);
 		return completions;
+	}
+
+	private boolean requiresCommandPermission() {
+		return tuffx.getConfig().getBoolean("restrictions.require-command-permission", false);
 	}
 }

@@ -45,6 +45,9 @@ registry:
 viablocks:
   viablocks-enabled: true
 
+  # Require tuffx.viablocks.command in addition to the subcommand permission.
+  require-command-permission: true
+
   # Set to true to send a welcome book to players with the ViaBlocks client when they join for the first time.
   # This book can explain the feature and provide a link for bug reports.
   send-welcome-book: false
@@ -89,6 +92,8 @@ creative-items:
 restrictions:
   enabled: true
   debug: false
+  # Require tuffx.restrictions.command in addition to the subcommand permission.
+  require-command-permission: false
   # What TuffClient modules are not allowed
   disallow:
     - clientbrand
