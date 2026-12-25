@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -30,6 +31,8 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockFromToEvent;
@@ -46,18 +49,18 @@ import com.google.common.cache.CacheBuilder;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
-
 import tf.tuff.TuffX;
+import tf.tuff.base.SubPluginBase;
 import tf.tuff.netty.ChunkInjector;
 import tf.tuff.util.SchedulerCompat;
 
-public class Y0Plugin {
+public class Y0Plugin extends SubPluginBase {
 
 	public static final String CHANNEL = "eagler:below_y0";
-	public ViaBlockIds viaIds;
+	public volatile ViaBlockIds viaIds;
+	private volatile ViaBlockIds initializedMappings;
 
-	private ObjectOpenHashSet<String> enabledWorlds;
-	private boolean debug;
+	private volatile ObjectOpenHashSet<String> enabledWorlds;
 	private int processorThreadCount;
 	private int cacheSize;
 	private int cacheExp;
@@ -65,17 +68,16 @@ public class Y0Plugin {
 	private boolean kickOutdatedClients;
 
 	private final Set<UUID> readyPlayers = ConcurrentHashMap.newKeySet();
+	private final Map<UUID, WeakReference<Player>> suspendedPlayers = new ConcurrentHashMap<>();
 	private volatile Cache<WorldChunk, ObjectArrayList<byte[]>> chunkCache;
 	private volatile Cache<WorldChunk, byte[]> chunkCacheCombined;
 	private volatile ExecutorService chunkProcessor;
+	private boolean disableRequested;
+	private boolean stopping;
 
 	private final ThreadLocal<Object2ObjectOpenHashMap<BlockData, int[]>> threadChunkData = ThreadLocal.withInitial(() -> new Object2ObjectOpenHashMap<>(256));
 	private final ThreadLocal<ByteArrayOutputStream> threadOut = ThreadLocal.withInitial(() -> new ByteArrayOutputStream(8256));
 	private final ThreadLocal<byte[]> threadData = ThreadLocal.withInitial(() -> new byte[12288]);
-
-	private TuffX plugin;
-
-	private static final int[] EMPTY_LEGACY = {1, 0};
 
 	private static final Map<BlockData, Integer> emissionCache = new ConcurrentHashMap<>();
 	private static Method getLightEmissionMethod;
@@ -114,51 +116,38 @@ public class Y0Plugin {
 	);
 
 	public Y0Plugin(TuffX plugin){
-		this.plugin = plugin;
-	}
-
-	private void debug(String m) {
-		if (debug) plugin.getLogger().info("[Y0-Debug] " + m);
-	}
-
-	public void log(Level level, String msg, Throwable e) {
-		plugin.getLogger().log(level, "[Y0] "+msg, e);
-	}
-	public void log(Level level, String msg) {
-		plugin.getLogger().log(level, "[Y0] "+msg);
-	}
-	public void info(String msg) {
-		log(Level.INFO, msg);
-	}
-	public void severe(String msg) {
-		log(Level.SEVERE, msg);
+		super(plugin, "Y0");
+		setChannel(CHANNEL);
+		setListener(null);
 	}
 
 	public record WorldChunk(String w, int x, int z) {}
 
-	private void loadConfig() {
-		debug = plugin.getConfig().getBoolean("y0.debug-mode");
+	@Override
+	protected void loadConfig() {
+		setDebug(plugin.getConfig().getBoolean("y0.debug-mode"));
 
 		ObjectArrayList<String> ewList = new ObjectArrayList<>(plugin.getConfig().getStringList("y0.enabled-worlds"));
-		enabledWorlds = new ObjectOpenHashSet<>(ewList.size());
-		if (plugin.getConfig().getBoolean("y0.y0-enabled")) enabledWorlds.addAll(ewList);
+		setEnabled(plugin.getConfig().getBoolean("y0.y0-enabled"));
+		if (isEnabled()) {
+			enabledWorlds = new ObjectOpenHashSet<>(ewList);
+		}
 
-		int threadSetting = plugin.getConfig().getInt("y0.chunk-processor-threads");
+		int threadSetting = plugin.getConfig().getInt("y0.chunk-processor-threads", -1);
 		if (threadSetting <= 0) {
 			processorThreadCount = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
 		} else {
 			processorThreadCount = threadSetting;
 		}
 		
-		cacheSize = plugin.getConfig().getInt("y0.cache-size");
-		cacheExp = plugin.getConfig().getInt("y0.cache-expiration");
+		cacheSize = plugin.getConfig().getInt("y0.cache-size", 1024);
+		cacheExp = plugin.getConfig().getInt("y0.cache-expiration", 5);
 		concLevel = Runtime.getRuntime().availableProcessors();
-		kickOutdatedClients = plugin.getConfig().getBoolean("y0.kick-outdated-clients");
+		kickOutdatedClients = plugin.getConfig().getBoolean("y0.kick-outdated-clients", true);
 	}
 
-	private void startup() {
-		loadConfig();
-
+	@Override
+	protected void startup() {
 		chunkCache = CacheBuilder.newBuilder()
 			.maximumSize(cacheSize)
 			.expireAfterAccess(cacheExp, TimeUnit.MINUTES)
@@ -180,7 +169,8 @@ public class Y0Plugin {
 		});
 	}
 
-	private void shutdown() {
+	@Override
+	protected void shutdown() {
 		if (chunkCache != null) {
 			chunkCache.invalidateAll();
 		}
@@ -188,12 +178,15 @@ public class Y0Plugin {
 			chunkCacheCombined.invalidateAll();
 		}
 
+		boolean processorStopped = chunkProcessor == null;
 		if (chunkProcessor != null) {
 			chunkProcessor.shutdown();
 			try {
-				if (!chunkProcessor.awaitTermination(10, TimeUnit.SECONDS)) {
+				processorStopped = chunkProcessor.awaitTermination(10, TimeUnit.SECONDS);
+				if (!processorStopped) {
 					chunkProcessor.shutdownNow();
-					if (!chunkProcessor.awaitTermination(5, TimeUnit.SECONDS)) {
+					processorStopped = chunkProcessor.awaitTermination(5, TimeUnit.SECONDS);
+					if (!processorStopped) {
 						severe("Failed to shutdown chunk processor pool!");
 					}
 				}
@@ -205,43 +198,99 @@ public class Y0Plugin {
 			}
 		}
 
+		if (disableRequested && processorStopped) {
+			viaIds = null;
+			disableRequested = false;
+		}
 	}
 
-	public void onTuffXReload() {
-		loadConfig();
-
-		shutdown();
-		startup();
-
+	@Override
+	protected void reload() {
+		super.reload();
 		emissionCache.clear();
-
-		info("Y0 reloaded.");
+		if (viaIds != null && viaIds.hasFailed()) {
+			viaIds = new ViaBlockIds(plugin);
+		} else if (viaIds != null) {
+			onMappingsReady(viaIds);
+		}
 	}
 
-	public void onTuffXEnable() {
-		startup();
+	@Override
+	protected void onEnable() {
+		disableRequested = false;
+		stopping = false;
+		chunkPacketListener = new ChunkPacketListener(this);
+		if (viaIds == null) viaIds = new ViaBlockIds(plugin);
+		onMappingsReady(viaIds);
+		info("Y0 enabled successfully in " + enabledWorlds.size() + " worlds.");
+	}
 
-		this.chunkPacketListener = new ChunkPacketListener(this);
-
-		plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, CHANNEL);
-		plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, CHANNEL, plugin);
-
-		if (viaIds == null) viaIds = new ViaBlockIds(this.plugin);
+	synchronized void onMappingsReady(ViaBlockIds mappings) {
+		if (!isEnabled() || viaIds != mappings || !mappings.isReady() || initializedMappings == mappings) return;
+		chunkCache.invalidateAll();
+		chunkCacheCombined.invalidateAll();
+		initializedMappings = mappings;
+		for (Map.Entry<UUID, WeakReference<Player>> entry : suspendedPlayers.entrySet()) {
+			Player player = entry.getValue().get();
+			if (player == null || !player.isOnline() || plugin.getServer().getPlayer(entry.getKey()) != player) {
+				suspendedPlayers.remove(entry.getKey(), entry.getValue());
+				continue;
+			}
+			SchedulerCompat.runEntity(player, plugin, () -> resumePlayer(player, mappings));
+		}
 	}
 
 	public record Coords(int x, int y, int z) {}
 
-	public void onTuffXDisable() {
-		shutdown();
+	@Override
+	public synchronized void onTuffXReload() {
+		super.onTuffXReload();
+	}
 
+	@Override
+	public synchronized void onTuffXDisable() {
+		stopping = true;
+		try { super.onTuffXDisable(); }
+		finally { suspendedPlayers.clear(); }
+	}
+
+	@Override
+	protected void onDisable() {
+		initializedMappings = null;
+		if (!stopping) {
+			for (UUID playerId : readyPlayers) {
+				Player player = plugin.getServer().getPlayer(playerId);
+				if (player == null || !player.isOnline()) continue;
+				suspendedPlayers.put(playerId, new WeakReference<>(player));
+				SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
+			}
+		}
 		readyPlayers.clear();
-
-		if (viaIds != null) viaIds = null;
+		disableRequested = true;
 	}
 
 	public boolean isPlayerReady(Player player) {
-		if (player == null) return false;
-		return readyPlayers.contains(player.getUniqueId());
+		ViaBlockIds mappings = viaIds;
+		return player != null && isEnabled() && mappings != null && initializedMappings == mappings
+			&& readyPlayers.contains(player.getUniqueId());
+	}
+
+	private synchronized void resumePlayer(Player player, ViaBlockIds mappings) {
+		if (!isEnabled() || viaIds != mappings || initializedMappings != mappings || !player.isOnline()
+				|| plugin.getServer().getPlayer(player.getUniqueId()) != player) return;
+		WeakReference<Player> suspended = suspendedPlayers.get(player.getUniqueId());
+		if (suspended == null || suspended.get() != player
+				|| !suspendedPlayers.remove(player.getUniqueId(), suspended)) return;
+		readyPlayers.add(player.getUniqueId());
+		boolean enabledWorld = enabledWorlds.contains(player.getWorld().getName());
+		if (!enabledWorld) {
+			SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
+			return;
+		}
+		preCacheVisibleChunks(player);
+		if (chunkInjector != null) chunkInjector.inject(player);
+		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(true));
+		resendChunksInView(player);
 	}
 
 	public void setChunkInjector(ChunkInjector injector) {
@@ -249,7 +298,13 @@ public class Y0Plugin {
 		this.chunkInjector = injector;
 	}
 
-	public void handlePacket(Player player, byte[] data) {
+	@Override
+	public synchronized void onPluginMessageReceived(String channel, Player player, byte[] data) {
+		if (!isEnabled() || player == null || !player.isOnline() || !CHANNEL.equals(channel)) return;
+		if (data == null) {
+			log(Level.WARNING, "Received a null plugin message.");
+			return;
+		}
 		try (DataInputStream i = new DataInputStream(new ByteArrayInputStream(data))) {
 			i.readInt();
 			i.readInt();
@@ -265,7 +320,7 @@ public class Y0Plugin {
 	}
 
 	private void handlePacket(Player player, String subchannel) {
-		if (!enabledWorlds.contains(player.getWorld().getName()) && !subchannel.equalsIgnoreCase("ready")) {
+		if (!enabledWorlds.contains(player.getWorld().getName()) && !"ready".equalsIgnoreCase(subchannel)) {
 			SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
 			return;
 		}
@@ -273,18 +328,9 @@ public class Y0Plugin {
 		switch (subchannel.toLowerCase()) {
 			case "ready2":
 				debug("Player " + player.getName() + " is READY.");
-				readyPlayers.add(player.getUniqueId());
-				if (enabledWorlds.contains(player.getWorld().getName())) {
-					readyPlayers.add(player.getUniqueId());
-					preCacheVisibleChunks(player);
-					if (chunkInjector != null) {
-						chunkInjector.inject(player);
-					}
-					SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(true));
-					resendChunksInView(player);
-				} else {
-					SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
-				}
+				suspendedPlayers.put(player.getUniqueId(), new WeakReference<>(player));
+				ViaBlockIds mappings = viaIds;
+				if (mappings != null && initializedMappings == mappings) resumePlayer(player, mappings);
 				break;
 			case "use_on_block":
 				break;
@@ -359,7 +405,8 @@ public class Y0Plugin {
 	}
 
 	private void sendY0ChunksBatched(Player player, String worldName, List<int[]> chunks, int startIndex) {
-		if (!player.isOnline() || startIndex >= chunks.size()) return;
+		if (!player.isOnline() || !isPlayerReady(player) || !worldName.equals(player.getWorld().getName())
+				|| !enabledWorlds.contains(worldName) || startIndex >= chunks.size()) return;
 
 		int endIndex = Math.min(startIndex + Y0_CHUNKS_PER_TICK, chunks.size());
 		for (int i = startIndex; i < endIndex; i++) {
@@ -398,7 +445,8 @@ public class Y0Plugin {
 		} catch (IOException e) { return null; }
 	}
 
-	public void handlePlayerChangeWorld(PlayerChangedWorldEvent event) {
+	@EventHandler(priority = EventPriority.MONITOR)
+	public void onPlayerChangeWorld(PlayerChangedWorldEvent event) {
 		Player player = event.getPlayer();
 		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, dimensionChangePkt());
 		boolean isEnabledWorld = enabledWorlds.contains(player.getWorld().getName());
@@ -408,7 +456,8 @@ public class Y0Plugin {
 		}
 	}
 
-	public void handlePlayerJoin(PlayerJoinEvent event) {
+	@EventHandler(priority = EventPriority.MONITOR)
+	public void onPlayerJoin(PlayerJoinEvent event) {
 		Player player = event.getPlayer();
 		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, dimensionChangePkt());
 		boolean isEnabledWorld = enabledWorlds.contains(player.getWorld().getName());
@@ -416,7 +465,7 @@ public class Y0Plugin {
 	}
 
 	public void processAndSendChunk(final Player player, final Chunk c) {
-		if (c == null || player == null || !player.isOnline()) return;
+		if (c == null || player == null || !player.isOnline() || !isPlayerReady(player)) return;
 		if (!c.getWorld().equals(player.getWorld())) return;
 
 		if (enabledWorlds != null && !enabledWorlds.contains(c.getWorld().getName())) return;
@@ -457,14 +506,21 @@ public class Y0Plugin {
 					}
 				} catch (IOException e) {
 					severe("Payload creation failed: " + e.getMessage());
+				} catch (IllegalStateException e) {
+					debug("Stopped chunk processing: " + e.getMessage());
+					return;
 				}
 			}
 			chunkCache.put(k, pp);
 			storeCombined(k, pp);
 			if (!pp.isEmpty()) {
-				for (byte[] py : pp) {
-					SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, py);
-				}
+				SchedulerCompat.runEntity(player, plugin, () -> {
+					if (!isPlayerReady(player) || !enabledWorlds.contains(k.w())
+							|| !k.w().equals(player.getWorld().getName())) return;
+					for (byte[] py : pp) {
+						SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, py);
+					}
+				});
 			}
 		});
 	}
@@ -617,20 +673,29 @@ public class Y0Plugin {
 				byte[] cb = buildCombined(pp);
 				if (cb != null) chunkCacheCombined.put(k, cb);
 				callback.accept(cb);
+			} catch (IllegalStateException e) {
+				debug("Stopped chunk processing: " + e.getMessage());
+				callback.accept(null);
 			} catch (Exception e) {
 				callback.accept(null);
 			}
 		});
 	}
 
-	public void handlePlayerQuit(PlayerQuitEvent event) {
+	@EventHandler
+	public synchronized void onPlayerQuit(PlayerQuitEvent event) {
 		if (chunkInjector != null) {
 			chunkInjector.eject(event.getPlayer());
 		}
 		readyPlayers.remove(event.getPlayer().getUniqueId());
+		WeakReference<Player> suspended = suspendedPlayers.get(event.getPlayer().getUniqueId());
+		if (suspended != null && suspended.get() == event.getPlayer()) {
+			suspendedPlayers.remove(event.getPlayer().getUniqueId(), suspended);
+		}
 	}
 
-	public void handleChunkLoad(ChunkLoadEvent event) {
+	@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+	public void onChunkLoad(ChunkLoadEvent event) {
 		if (enabledWorlds == null || !enabledWorlds.contains(event.getWorld().getName())) return;
 		if (!hasReadyPlayersInWorld(event.getWorld())) return;
 
@@ -666,7 +731,11 @@ public class Y0Plugin {
 		});
 	}
 
-	private byte[] createSectionPayload(ChunkSnapshot s, int x, int z, int sy, Object2ObjectOpenHashMap<BlockData, int[]> c) throws IOException {
+	byte[] createSectionPayload(ChunkSnapshot s, int x, int z, int sy, Object2ObjectOpenHashMap<BlockData, int[]> c) throws IOException {
+		ViaBlockIds mappings = viaIds;
+		if (!isEnabled() || mappings == null || initializedMappings != mappings) {
+			throw new IllegalStateException("Y0 block mappings are not initialized");
+		}
 		// Ensure thread-local buffer is exactly 12,288 bytes to prevent overflow
 		byte[] bd = threadData.get();
 		Arrays.fill(bd, (byte) 0);
@@ -684,7 +753,7 @@ public class Y0Plugin {
 					int[] ld = c.get(blkData); // Fast map lookup
 
 					if (ld == null) { // Avoid getOrDefault overhead
-						ld = (viaIds != null) ? viaIds.toLegacy(blkData) : EMPTY_LEGACY;
+						ld = mappings.toLegacy(blkData);
 						c.put(blkData, ld);
 					}
 
@@ -722,26 +791,30 @@ public class Y0Plugin {
 		return bout.toByteArray();
 	}
 
-	public void handleBlockBreak(BlockBreakEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockBreak(BlockBreakEvent event) {
 		if (event.getBlock().getY() < 0) {
 			handleBlockChange(event.getBlock().getLocation(), event.getBlock().getBlockData(), Material.AIR.createBlockData());
 			invalidateChunkCache(event.getBlock().getWorld(), event.getBlock().getX(), event.getBlock().getZ());
 		}
 	}
 
-	public void handleBlockPlace(BlockPlaceEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockPlace(BlockPlaceEvent event) {
 		if (event.getBlock().getY() < 0) {
 			handleBlockChange(event.getBlock().getLocation(), event.getBlockReplacedState().getBlockData(), event.getBlock().getBlockData());
 			invalidateChunkCache(event.getBlock().getWorld(), event.getBlock().getX(), event.getBlock().getZ());
 		}
 	}
 
-	public void handleBlockPhysics(BlockPhysicsEvent event) {
+	@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+	public void onBlockPhysics(BlockPhysicsEvent event) {
 		final Block block = event.getBlock();
 		if (block.getY() < 0) {
 			final Location loc = block.getLocation();
 			final World world = loc.getWorld();
 			SchedulerCompat.runRegionLater(plugin, loc, () -> {
+				if (!isEnabled() || viaIds == null) return;
 				BlockData ud = world.getBlockData(loc);
 				sendSingleBlockUpdate(loc, ud);
 				invalidateChunkCache(world, loc.getBlockX(), loc.getBlockZ());
@@ -749,22 +822,26 @@ public class Y0Plugin {
 		}
 	}
 
-	public void handleBlockExplode(BlockExplodeEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockExplode(BlockExplodeEvent event) {
 		final List<Block> btu = new ArrayList<>(event.blockList());
 		for (Block block : btu) {
 			if (block.getY() >= 0) continue;
 			final Location loc = block.getLocation();
 			SchedulerCompat.runRegionLater(plugin, loc, () -> {
+				if (!isEnabled() || viaIds == null) return;
 				sendSingleBlockUpdate(loc, Material.AIR.createBlockData());
 				invalidateChunkCache(loc.getWorld(), loc.getBlockX(), loc.getBlockZ());
 			}, 1L);
 		}
 	}
 
-	public void handleBlockFromTo(BlockFromToEvent event) {
+	@EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+	public void onBlockFromTo(BlockFromToEvent event) {
 		final Block block = event.getToBlock();
 		if (block.getY() < 0) {
 			SchedulerCompat.runRegionLater(plugin, block.getLocation(), () -> {
+				if (!isEnabled() || viaIds == null) return;
 				sendSingleBlockUpdate(block.getLocation(), block.getBlockData());
 				invalidateChunkCache(block.getWorld(), block.getX(), block.getZ());
 			}, 1L);
@@ -772,6 +849,8 @@ public class Y0Plugin {
 	}
 
 	private void sendSingleBlockUpdate(Location loc, BlockData data) {
+		ViaBlockIds blockIds = viaIds;
+		if (!isEnabled() || blockIds == null || initializedMappings != blockIds) return;
 		try (ByteArrayOutputStream bout = new ByteArrayOutputStream(64);
 			 DataOutputStream out = new DataOutputStream(bout)) {
 
@@ -780,7 +859,7 @@ public class Y0Plugin {
 			out.writeInt(loc.getBlockY());
 			out.writeInt(loc.getBlockZ());
 
-			int[] ld = viaIds.toLegacy(data);
+			int[] ld = blockIds.toLegacy(data);
 			out.writeShort((short) ((ld[1] << 12) | (ld[0] & 0xFFF)));
 			byte[] py = bout.toByteArray();
 

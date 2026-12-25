@@ -8,8 +8,6 @@ import org.bukkit.entity.Player;
 import com.google.common.io.ByteArrayDataOutput;
 import com.google.common.io.ByteStreams;
 
-import tf.tuff.util.SchedulerCompat;
-
 public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 
 	private final ViaEntitiesPlugin plugin;
@@ -17,9 +15,13 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 	private final EntityMappingManager entityMappingManager;
 
 	public EntityDataHandler(ViaEntitiesPlugin plugin, Player player) {
+		this(plugin, player, plugin.entityMappingManager);
+	}
+
+	EntityDataHandler(ViaEntitiesPlugin plugin, Player player, EntityMappingManager mappings) {
 		this.plugin = plugin;
 		this.player = player;
-		this.entityMappingManager = plugin.entityMappingManager;
+		this.entityMappingManager = mappings;
 	}
 
 	@Override
@@ -323,7 +325,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		out.writeFloat(pitch);
 
 		byte[] data = out.toByteArray();
-		SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
+		plugin.sendClientMessage(player, entityMappingManager, data);
 	}
 
 	private void sendEntityMetadata(int entityId, Object packedItems) {
@@ -370,7 +372,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 			}
 
 			byte[] data = out.toByteArray();
-			SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
+			plugin.sendClientMessage(player, entityMappingManager, data);
 		} catch (Exception e) {
 		}
 	}
@@ -384,7 +386,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		out.writeInt(animationType);
 
 		byte[] data = out.toByteArray();
-		SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
+		plugin.sendClientMessage(player, entityMappingManager, data);
 	}
 
 	private void sendEntityDestroy(int entityId) {
@@ -395,6 +397,6 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		out.writeInt(entityId);
 
 		byte[] data = out.toByteArray();
-		SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
+		plugin.sendClientMessage(player, entityMappingManager, data);
 	}
 }

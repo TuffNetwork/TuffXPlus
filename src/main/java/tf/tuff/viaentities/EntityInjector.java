@@ -9,20 +9,25 @@ import tf.tuff.util.SchedulerCompat;
 public class EntityInjector extends BaseInjector {
 
 	private final ViaEntitiesPlugin plugin;
+	private final EntityMappingManager mappings;
 
 	public EntityInjector(ViaEntitiesPlugin plugin) {
 		super("viaentities_handler");
 		this.plugin = plugin;
+		this.mappings = plugin.entityMappingManager;
 	}
 
 	@Override
 	protected ChannelHandler createHandler(Player player) {
-		return new EntityDataHandler(plugin, player);
+		return new EntityDataHandler(plugin, player, mappings);
 	}
 
 	@Override
 	protected void onPostInject(Player player) {
-		SchedulerCompat.runEntity(player, plugin.plugin, () -> sendExistingEntities(player));
+		SchedulerCompat.runEntity(player, plugin.plugin, () -> {
+			if (plugin.getEntityInjector() == this && plugin.isPlayerEnabled(player.getUniqueId()))
+				sendExistingEntities(player);
+		});
 	}
 
 	private void sendExistingEntities(Player player) {
@@ -36,16 +41,16 @@ public class EntityInjector extends BaseInjector {
 			if (distance > viewDistance) continue;
 
 			String entityType = entity.getType().getKey().toString();
-			if (plugin.entityMappingManager.isModernEntity(entityType)) {
+			if (mappings.isModernEntity(entityType)) {
 				sendEntityData(player, entity.getEntityId(), entityType, entity);
 			}
 		}
 	}
 
 	public void sendEntityData(Player player, int entityId, String entityType, Entity entity) {
-		if (!plugin.isPlayerEnabled(player.getUniqueId())) return;
+		if (plugin.getEntityInjector() != this || !plugin.isPlayerEnabled(player.getUniqueId())) return;
 
-		int paletteIndex = plugin.entityMappingManager.getEntityIndex(entityType);
+		int paletteIndex = mappings.getEntityIndex(entityType);
 		if (paletteIndex == -1) return;
 
 		com.google.common.io.ByteArrayDataOutput out = com.google.common.io.ByteStreams.newDataOutput();
@@ -58,6 +63,6 @@ public class EntityInjector extends BaseInjector {
 		out.writeFloat(entity.getLocation().getYaw());
 		out.writeFloat(entity.getLocation().getPitch());
 
-		SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, out.toByteArray());
+		plugin.sendClientMessage(player, mappings, out.toByteArray());
 	}
 }

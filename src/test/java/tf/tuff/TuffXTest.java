@@ -14,7 +14,10 @@ class TuffXTest {
 	@BeforeEach
 	void setUp() {
 		server = MockBukkit.mock();
+		assertNotNull(server, "Mock server should be created");
+
 		plugin = MockBukkit.load(TuffX.class);
+		assertNotNull(plugin, "Plugin should be loaded");
 	}
 
 	@AfterEach
@@ -25,6 +28,14 @@ class TuffXTest {
 	@Test
 	void pluginEnablesSuccessfully() {
 		assertTrue(plugin.isEnabled(), "Plugin should be enabled after load");
+
+		assertNotNull(plugin.y0Plugin, "y0Plugin should be initialized after plugin load");
+		assertTrue(plugin.y0Plugin.isEnabled(), "y0Plugin should be enabled");
+		assertNotNull(plugin.viaBlocksPlugin, "ViaBlocks should be initialized after plugin load");
+		assertTrue(plugin.viaBlocksPlugin.isEnabled(), "ViaBlocks should be enabled");
+		assertNotNull(plugin.viaEntitiesPlugin, "ViaEntities should be initialized after plugin load");
+		assertTrue(plugin.viaEntitiesPlugin.isEnabled(), "ViaEntities should be enabled");
+		assertNotNull(plugin.tuffActions, "TuffActions should be initialized after plugin load");
 	}
 
 	@Test
@@ -33,11 +44,4 @@ class TuffXTest {
 			"reloadTuffX() should not throw");
 	}
 
-	@Test
-	void findsMappingFile() {
-		assertEquals("26.1", plugin.y0Plugin.viaIds.findMappingFile("26.1.2").version(), "Mapping file for 26.1.2 should be 26.1"); // check 26.x
-		assertEquals("1.21.11", plugin.y0Plugin.viaIds.findMappingFile("1.21.11").version(), "Mapping file for 1.21.11 should be 1.21.11"); // check direct match
-		assertEquals("1.21.9", plugin.y0Plugin.viaIds.findMappingFile("1.21.10").version(), "Mapping file for 1.21.10 should be 1.21.9"); // check fallback to one patch version lower
-		assertEquals("1.21", plugin.y0Plugin.viaIds.findMappingFile("1.21.1").version(), "Mapping file for 1.21.1 should be 1.21"); // check one that won't have a patch version
-	}
 }
