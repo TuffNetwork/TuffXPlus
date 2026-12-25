@@ -27,10 +27,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import org.bukkit.Chunk;
 import org.bukkit.ChunkSnapshot;
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.AfterEach;
@@ -313,6 +323,120 @@ class Y0PluginTest {
 		initializeMappings(y0.viaIds, validMappings());
 		assertTrue(y0.viaIds.isReady());
 		assertTrue(suspendedPlayers(y0).containsKey(player.getUniqueId()));
+	}
+
+	@Test
+	void invalidMappingEntriesFailAndCanBeRetried() throws Exception {
+		Y0Plugin y0 = plugin.y0Plugin;
+		for (String contents : List.of(
+				"null",
+				"{\"blockstates\":{\"stone\":[null,0]}}",
+				"{\"blockstates\":{\"stone\":[1,null]}}",
+				"{\"blockstates\":{\"stone\":[\"1\",0]}}",
+				"{\"blockstates\":{\"stone\":[1.5,0]}}",
+				"{\"blockstates\":{\"stone\":[0,1.0]}}",
+				"{\"blockstates\":{\"stone\":[2147483648,0]}}",
+				"{\"blockstates\":{\"stone\":[0,-2147483649]}}",
+				"{\"blockstates\":{\"stone\":[999999999999999999999,0]}}",
+				"{\"blockstates\":{\"stone\":[1]}}",
+				"{\"blockstates\":{\"stone\":[1,0],\"chest\":[null,0]}}")) {
+			ViaBlockIds invalid = new ViaBlockIds(plugin);
+			y0.viaIds = invalid;
+			initializeMappings(invalid, contents);
+			assertTrue(invalid.hasFailed(), contents);
+			assertFalse(invalid.isReady(), contents);
+
+			y0.onTuffXReload();
+			assertFalse(invalid == y0.viaIds);
+			initializeMappings(y0.viaIds, validMappings());
+			assertTrue(y0.viaIds.isReady(), contents);
+			assertArrayEquals(new int[] {5, 2}, y0.viaIds.toLegacy("stone"));
+		}
+	}
+
+	@Test
+	void acceptsIntegerMappingBoundaries() throws Exception {
+		Y0Plugin y0 = plugin.y0Plugin;
+		initializeMappings(y0.viaIds, "{\"blockstates\":{\"stone\":[-2147483648,2147483647]}}");
+		assertTrue(y0.viaIds.isReady());
+		assertArrayEquals(new int[] {Integer.MIN_VALUE, Integer.MAX_VALUE}, y0.viaIds.toLegacy("stone"));
+	}
+
+	@Test
+	void reloadDrainsAcceptedChunkRequestsWithActiveMappings() throws Exception {
+		Y0Plugin y0 = plugin.y0Plugin;
+		initializeMappings(y0.viaIds, validMappings());
+		Player realPlayer = server.addPlayer();
+		readyPlayers(y0).add(realPlayer.getUniqueId());
+
+		CountDownLatch processing = new CountDownLatch(1);
+		CountDownLatch resume = new CountDownLatch(1);
+		CountDownLatch draining = new CountDownLatch(1);
+		CountDownLatch completed = new CountDownLatch(1);
+		AtomicBoolean firstBlock = new AtomicBoolean(true);
+		AtomicReference<byte[]> result = new AtomicReference<>();
+		ChunkSnapshot delegate = snapshot(Material.STONE.createBlockData());
+		ChunkSnapshot snapshot = (ChunkSnapshot) Proxy.newProxyInstance(
+			ChunkSnapshot.class.getClassLoader(), new Class<?>[] {ChunkSnapshot.class},
+			(proxy, method, args) -> {
+				if (method.getName().equals("getBlockData") && firstBlock.compareAndSet(true, false)) {
+					processing.countDown();
+					if (!resume.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Timed out waiting for reload");
+				}
+				return method.invoke(delegate, args);
+			});
+		Chunk chunk = (Chunk) Proxy.newProxyInstance(Chunk.class.getClassLoader(), new Class<?>[] {Chunk.class},
+			(proxy, method, args) -> {
+				if (method.getName().equals("getChunkSnapshot")) return snapshot;
+				throw new UnsupportedOperationException(method.getName());
+			});
+		World world = (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[] {World.class},
+			(proxy, method, args) -> switch (method.getName()) {
+				case "getName" -> realPlayer.getWorld().getName();
+				case "isChunkLoaded" -> true;
+				case "getChunkAt" -> chunk;
+				default -> throw new UnsupportedOperationException(method.getName());
+			});
+		Player player = (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[] {Player.class},
+			(proxy, method, args) -> switch (method.getName()) {
+				case "getUniqueId" -> realPlayer.getUniqueId();
+				case "getWorld" -> world;
+				case "getName" -> realPlayer.getName();
+				default -> throw new UnsupportedOperationException(method.getName());
+			});
+
+		Field processorField = Y0Plugin.class.getDeclaredField("chunkProcessor");
+		processorField.setAccessible(true);
+		ExecutorService original = (ExecutorService) processorField.get(y0);
+		original.shutdown();
+		assertTrue(original.awaitTermination(5, TimeUnit.SECONDS));
+		ThreadPoolExecutor processor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>()) {
+			@Override
+			public void shutdown() {
+				super.shutdown();
+				draining.countDown();
+			}
+		};
+		processorField.set(y0, processor);
+		ExecutorService reloadThread = Executors.newSingleThreadExecutor();
+		try {
+			y0.cacheChunkWithCallback(player, 0, 0, data -> {
+				result.set(data);
+				completed.countDown();
+			});
+			assertTrue(processing.await(5, TimeUnit.SECONDS));
+			var reload = reloadThread.submit(y0::onTuffXReload);
+			assertTrue(draining.await(5, TimeUnit.SECONDS));
+			resume.countDown();
+			assertTrue(completed.await(5, TimeUnit.SECONDS));
+			assertNotNull(result.get());
+			reload.get(5, TimeUnit.SECONDS);
+			assertTrue(y0.isPlayerReady(player));
+		} finally {
+			resume.countDown();
+			reloadThread.shutdownNow();
+			processor.shutdownNow();
+		}
 	}
 
 	private void initializeMappings(ViaBlockIds mappings, String contents) throws Exception {

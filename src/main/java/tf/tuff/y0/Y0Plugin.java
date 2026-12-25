@@ -130,8 +130,7 @@ public class Y0Plugin extends SubPluginBase {
 		ObjectArrayList<String> ewList = new ObjectArrayList<>(plugin.getConfig().getStringList("y0.enabled-worlds"));
 		setEnabled(plugin.getConfig().getBoolean("y0.y0-enabled"));
 		if (isEnabled()) {
-			enabledWorlds = new ObjectOpenHashSet<>(ewList.size());
-			enabledWorlds.addAll(ewList);
+			enabledWorlds = new ObjectOpenHashSet<>(ewList);
 		}
 
 		int threadSetting = plugin.getConfig().getInt("y0.chunk-processor-threads", -1);
@@ -207,12 +206,11 @@ public class Y0Plugin extends SubPluginBase {
 
 	@Override
 	protected void reload() {
-		initializedMappings = null;
 		super.reload();
 		emissionCache.clear();
 		if (viaIds != null && viaIds.hasFailed()) {
 			viaIds = new ViaBlockIds(plugin);
-		} else if (viaIds != null && viaIds.isReady()) {
+		} else if (viaIds != null) {
 			onMappingsReady(viaIds);
 		}
 	}
@@ -223,7 +221,7 @@ public class Y0Plugin extends SubPluginBase {
 		stopping = false;
 		chunkPacketListener = new ChunkPacketListener(this);
 		if (viaIds == null) viaIds = new ViaBlockIds(plugin);
-		if (viaIds.isReady()) onMappingsReady(viaIds);
+		onMappingsReady(viaIds);
 		info("Y0 enabled successfully in " + enabledWorlds.size() + " worlds.");
 	}
 

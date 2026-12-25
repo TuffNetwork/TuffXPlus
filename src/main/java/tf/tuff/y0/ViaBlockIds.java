@@ -248,8 +248,12 @@ public class ViaBlockIds {
 			ObjectMapper mapper = new ObjectMapper();
 			@SuppressWarnings("unchecked")
 			Map<String, Object> r = mapper.readValue(mappingsFile, Map.class);
+			if (r == null) {
+				plugin.severe("The mapping file contains a null JSON value.");
+				return false;
+			}
 			@SuppressWarnings("unchecked")
-			Map<String, List<Integer>> readMap = (Map<String, List<Integer>>) r.get("blockstates");
+			Map<String, Object> readMap = (Map<String, Object>) r.get("blockstates");
 
 			if (readMap == null) {
 				plugin.severe("Invalid format in mappings file. Regenerating...");
@@ -257,30 +261,31 @@ public class ViaBlockIds {
 			}
 
 			Object2ObjectOpenHashMap<String, int[]> loadedMappings = new Object2ObjectOpenHashMap<>();
-			for (Map.Entry<String, List<Integer>> e : readMap.entrySet()) {
+			for (Map.Entry<String, Object> e : readMap.entrySet()) {
 				String fullKey = e.getKey();
-				List<Integer> ll = e.getValue();
-
-				if (ll != null && ll.size() == 2) {
-					String blockName = fullKey.contains("[") ? fullKey.substring(0, fullKey.indexOf("[")) : fullKey;
-					int[] finalId;
-
-					switch (blockName) {
-						case "chest":
-							finalId = new int[]{54, 0};
-							break;
-						case "ender_chest":
-							finalId = new int[]{130, 0};
-							break;
-						case "trapped_chest":
-							finalId = new int[]{146, 0};
-							break;
-						default:
-							finalId = new int[]{ll.get(0), ll.get(1)};
-							break;
-					}
-					loadedMappings.put(fullKey, finalId);
+				if (!(e.getValue() instanceof List<?> ll) || ll.size() != 2
+						|| !(ll.get(0) instanceof Integer id) || !(ll.get(1) instanceof Integer data)) {
+					plugin.severe("Invalid block mapping for " + fullKey + ".");
+					return false;
 				}
+
+				String blockName = fullKey.contains("[") ? fullKey.substring(0, fullKey.indexOf("[")) : fullKey;
+				int[] finalId;
+				switch (blockName) {
+					case "chest":
+						finalId = new int[]{54, 0};
+						break;
+					case "ender_chest":
+						finalId = new int[]{130, 0};
+						break;
+					case "trapped_chest":
+						finalId = new int[]{146, 0};
+						break;
+					default:
+						finalId = new int[]{id, data};
+						break;
+				}
+				loadedMappings.put(fullKey, finalId);
 			}
 			if (loadedMappings.isEmpty()) {
 				plugin.severe("The mapping file contains no valid block states.");
