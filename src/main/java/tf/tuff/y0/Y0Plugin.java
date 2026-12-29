@@ -133,17 +133,17 @@ public class Y0Plugin extends SubPluginBase {
 			enabledWorlds = new ObjectOpenHashSet<>(ewList);
 		}
 
-		int threadSetting = plugin.getConfig().getInt("y0.chunk-processor-threads", -1);
+		int threadSetting = plugin.getConfig().getInt("y0.chunk-processor-threads");
 		if (threadSetting <= 0) {
 			processorThreadCount = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
 		} else {
 			processorThreadCount = threadSetting;
 		}
 		
-		cacheSize = plugin.getConfig().getInt("y0.cache-size", 1024);
-		cacheExp = plugin.getConfig().getInt("y0.cache-expiration", 5);
+		cacheSize = plugin.getConfig().getInt("y0.cache-size");
+		cacheExp = plugin.getConfig().getInt("y0.cache-expiration");
 		concLevel = Runtime.getRuntime().availableProcessors();
-		kickOutdatedClients = plugin.getConfig().getBoolean("y0.kick-outdated-clients", true);
+		kickOutdatedClients = plugin.getConfig().getBoolean("y0.kick-outdated-clients");
 	}
 
 	@Override
