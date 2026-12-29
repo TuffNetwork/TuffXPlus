@@ -12,19 +12,23 @@ import tf.tuff.y0.Y0Plugin;
 import tf.tuff.util.SchedulerCompat;
 
 import java.nio.channels.ClosedChannelException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
-import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+
+import javax.annotation.Nullable;
 
 public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 
 	private final CustomBlockListener viaBlocks;
 	private final Y0Plugin y0;
 	private final Player player;
-	private final UUID playerId;
 	private final Map<Long, QueuedPacket> queue = new ConcurrentHashMap<>();
 	private final AtomicLong nextRequestId = new AtomicLong();
 	private final long timeoutMs;
@@ -42,7 +46,6 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		this.viaBlocks = viaBlocks;
 		this.y0 = y0;
 		this.player = player;
-		this.playerId = player.getUniqueId();
 		this.timeoutMs = timeoutMs;
 	}
 
@@ -79,9 +82,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		}
 
 		void failIfUnclaimed(Throwable error) {
-			if (claim()) {
-				failAndRelease(buf, promise, error);
-			}
+			if (claim()) failAndRelease(buf, promise, error);
 		}
 	}
 
@@ -118,11 +119,9 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 				return;
 			}
 
-		} catch (Exception e) {
+		} catch (Exception e) {/* ignored */
 		} finally {
-			if (buf.refCnt() > 0 && msg == buf) {
-				buf.resetReaderIndex();
-			}
+			if (buf.refCnt() > 0 && msg == buf) buf.resetReaderIndex();
 		}
 
 		super.write(ctx, msg, promise);
@@ -166,15 +165,11 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		queue.put(requestId, q);
 
 		try {
-			if (!viaReady) {
-				requestViaCache(chunkX, chunkZ, requestId);
-			}
-			if (!y0Ready) {
-				requestY0Cache(chunkX, chunkZ, requestId);
-			}
+			if (!viaReady) requestViaCache(chunkX, chunkZ, requestId);
+			if (!y0Ready) requestY0Cache(chunkX, chunkZ, requestId);
 
 			scheduleTimeout(requestId, q);
-		} catch (Throwable error) {
+		} catch (Exception error) {
 			removeAndFail(requestId, q, error);
 		}
 	}
@@ -183,9 +178,8 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		BlockChangePosition position = decodeSingleBlockChangePosition(buf.getLong(buf.readerIndex()));
 		resolveViaDataOnRegionThread(ctx, buf, promise, player.getWorld(), position.x >> 4, position.z >> 4, () -> {
 			World world = player.getWorld();
-			if (!world.isChunkLoaded(position.x >> 4, position.z >> 4)) {
+			if (!world.isChunkLoaded(position.x >> 4, position.z >> 4))
 				return null;
-			}
 			return viaBlocks.getExtraDataForSingleBlock(world, position.x, position.y, position.z);
 		});
 	}
@@ -198,7 +192,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		int cz = decodeSectionCoordZ(chunkSectionPos);
 		buf.readBoolean();
 		int count = readVarInt(buf);
-		java.util.List<Long> locs = new java.util.ArrayList<>(count);
+		List<Long> locs = new ArrayList<>(count);
 		for (int i = 0; i < count; i++) {
 			BlockChangePosition position = decodeMultiBlockChangePosition(chunkSectionPos, readVarLong(buf));
 			locs.add(viaBlocks.packLocation(position.x, position.y, position.z));
@@ -208,8 +202,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 	}
 
 	private void resolveViaDataOnRegionThread(ChannelHandlerContext ctx, ByteBuf buf, ChannelPromise promise,
-											  World world, int chunkX, int chunkZ,
-											  java.util.concurrent.Callable<byte[]> supplier) {
+				World world, int chunkX, int chunkZ, Callable<byte[]> supplier) {
 		// The region task may run synchronously, so only the first claimant may write or release the
 		// packet. Every other path must leave the buffer alone.
 		PacketOwnership packet = new PacketOwnership(buf, promise);
@@ -221,12 +214,12 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 	private static void dispatchOrFail(PacketOwnership packet, Runnable step) {
 		try {
 			step.run();
-		} catch (Throwable error) {
+		} catch (Exception error) {
 			packet.failIfUnclaimed(error);
 		}
 	}
 
-	private byte[] resolveQuietly(java.util.concurrent.Callable<byte[]> supplier) {
+	private @Nullable byte[] resolveQuietly(Callable<byte[]> supplier) {
 		try {
 			return player.isOnline() && isViaActive() ? supplier.call() : null;
 		} catch (Exception ignored) {
@@ -242,13 +235,11 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 
 	/** Runs on the event loop, so it fails the packet itself instead of letting the throw escape. */
 	private void writeClaimed(ChannelHandlerContext ctx, PacketOwnership packet, byte[] viaData) {
-		if (!packet.claim()) {
-			return;
-		}
+		if (!packet.claim()) return;
 		try {
 			packet.buf.resetReaderIndex();
 			writeWithData(ctx, packet.buf, packet.promise, viaData, null);
-		} catch (Throwable error) {
+		} catch (Exception error) {
 			failAndRelease(packet.buf, packet.promise, error);
 		}
 	}
@@ -288,7 +279,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		});
 	}
 
-	private void completeCache(long requestId, java.util.function.Consumer<QueuedPacket> apply) {
+	private void completeCache(long requestId, Consumer<QueuedPacket> apply) {
 		QueuedPacket q = queue.get(requestId);
 		if (q == null) return;
 		apply.accept(q);
@@ -297,9 +288,8 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 
 	private void tryDequeueAndWrite(long requestId) {
 		QueuedPacket q = queue.get(requestId);
-		if (q != null && q.viaReady && q.y0Ready) {
+		if (q != null && q.viaReady && q.y0Ready)
 			dequeueAndWrite(requestId);
-		}
 	}
 
 	private void dequeueAndWrite(long requestId) {
@@ -312,26 +302,23 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		if (ctx != null && ctx.channel().isOpen()) {
 			try {
 				ctx.channel().eventLoop().execute(() -> writeWithData(ctx, q.buf, q.promise, q.viaData, q.y0Data));
-			} catch (Throwable error) {
+			} catch (Exception error) {
 				failAndRelease(q, error);
 			}
-		} else {
-			failAndRelease(q, new ClosedChannelException());
-		}
+		} else failAndRelease(q, new ClosedChannelException());
 	}
 
 	private void scheduleTimeout(long requestId, QueuedPacket q) {
 		if (ctx != null) {
 			ctx.channel().eventLoop().schedule(() -> {
-				if (queue.remove(requestId, q)) {
+				if (queue.remove(requestId, q))
 					writeQueuedPacket(q);
-				}
 			}, timeoutMs, TimeUnit.MILLISECONDS);
 		}
 	}
 
 	void writeWithData(ChannelHandlerContext ctx, ByteBuf buf, ChannelPromise promise,
-						byte[] viaData, byte[] y0Data) {
+						final byte[] viaData, final byte[] y0Data) {
 		boolean hasVia = viaData != null && viaData.length > 0;
 		boolean hasY0 = y0Data != null && y0Data.length > 0;
 
@@ -349,9 +336,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 			bufOut = ctx.alloc().buffer(totalSize);
 			bufOut.writeBytes(buf);
 
-			if (hasVia) {
-				bufOut.writeBytes(viaData);
-			}
+			if (hasVia) bufOut.writeBytes(viaData);
 
 			if (hasY0) {
 				bufOut.writeInt(0x59304348);
@@ -364,7 +349,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 			ByteBuf toWrite = bufOut;
 			bufOut = null;
 			ctx.write(toWrite, promise);
-		} catch (Throwable error) {
+		} catch (Exception error) {
 			promise.tryFailure(error);
 		} finally {
 			releaseIfLive(bufOut);
@@ -375,7 +360,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 	private void writeOriginal(ChannelHandlerContext ctx, ByteBuf buf, ChannelPromise promise) {
 		try {
 			ctx.write(buf, promise);
-		} catch (Throwable error) {
+		} catch (Exception error) {
 			// ctx.write already released the message when it rejected it synchronously, so the
 			// release below is skipped by the reference count guard.
 			failAndRelease(buf, promise, error);
@@ -383,9 +368,8 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 	}
 
 	private void removeAndFail(long requestId, QueuedPacket q, Throwable error) {
-		if (queue.remove(requestId, q)) {
+		if (queue.remove(requestId, q))
 			failAndRelease(q, error);
-		}
 	}
 
 	private static void failAndRelease(QueuedPacket q, Throwable error) {
@@ -399,9 +383,8 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 
 	/** Releases a buffer this handler still owns. Buffers already handed off or freed are left alone. */
 	private static void releaseIfLive(ByteBuf buf) {
-		if (buf != null && buf.refCnt() > 0) {
+		if (buf != null && buf.refCnt() > 0)
 			ReferenceCountUtil.safeRelease(buf);
-		}
 	}
 
 	private int readVarInt(ByteBuf buf) {
@@ -424,9 +407,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 			currentByte = buf.readByte();
 			value |= (long) (currentByte & 0x7F) << position;
 			position += 7;
-			if (position > 70) {
-				throw new RuntimeException("VarLong too big");
-			}
+			if (position > 70) throw new RuntimeException("VarLong too big");
 		} while ((currentByte & 0x80) != 0);
 		return value;
 	}

@@ -36,7 +36,7 @@ public class ServerRegistry {
 				}
 
 				@Override
-				public void onMessage(String msg) {}
+				public void onMessage(String msg) {/* no packets to receive */}
 
 				@Override
 				public void onClose(int code, String reason, boolean remote) {
@@ -45,7 +45,7 @@ public class ServerRegistry {
 				}
 
 				@Override
-				public void onError(Exception e) {}
+				public void onError(Exception e) {/* ignored */}
 			};
 			client.setConnectionLostTimeout(30);
 			client.connect();

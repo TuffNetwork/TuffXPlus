@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
@@ -121,24 +122,18 @@ public class Y0Plugin extends SubPluginBase {
 		setListener(null);
 	}
 
-	public record WorldChunk(String w, int x, int z) {}
-
 	@Override
 	protected void loadConfig() {
 		setDebug(plugin.getConfig().getBoolean("y0.debug-mode"));
 
 		ObjectArrayList<String> ewList = new ObjectArrayList<>(plugin.getConfig().getStringList("y0.enabled-worlds"));
 		setEnabled(plugin.getConfig().getBoolean("y0.y0-enabled"));
-		if (isEnabled()) {
-			enabledWorlds = new ObjectOpenHashSet<>(ewList);
-		}
+		if (isEnabled()) enabledWorlds = new ObjectOpenHashSet<>(ewList);
 
 		int threadSetting = plugin.getConfig().getInt("y0.chunk-processor-threads");
-		if (threadSetting <= 0) {
+		if (threadSetting <= 0)
 			processorThreadCount = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
-		} else {
-			processorThreadCount = threadSetting;
-		}
+		else processorThreadCount = threadSetting;
 		
 		cacheSize = plugin.getConfig().getInt("y0.cache-size");
 		cacheExp = plugin.getConfig().getInt("y0.cache-expiration");
@@ -171,12 +166,8 @@ public class Y0Plugin extends SubPluginBase {
 
 	@Override
 	protected void shutdown() {
-		if (chunkCache != null) {
-			chunkCache.invalidateAll();
-		}
-		if (chunkCacheCombined != null) {
-			chunkCacheCombined.invalidateAll();
-		}
+		if (chunkCache != null) chunkCache.invalidateAll();
+		if (chunkCacheCombined != null) chunkCacheCombined.invalidateAll();
 
 		boolean processorStopped = chunkProcessor == null;
 		if (chunkProcessor != null) {
@@ -208,11 +199,8 @@ public class Y0Plugin extends SubPluginBase {
 	protected void reload() {
 		super.reload();
 		emissionCache.clear();
-		if (viaIds != null && viaIds.hasFailed()) {
-			viaIds = new ViaBlockIds(plugin);
-		} else if (viaIds != null) {
-			onMappingsReady(viaIds);
-		}
+		if (viaIds != null && viaIds.hasFailed()) viaIds = new ViaBlockIds(plugin);
+		else if (viaIds != null) onMappingsReady(viaIds);
 	}
 
 	@Override
@@ -240,6 +228,7 @@ public class Y0Plugin extends SubPluginBase {
 		}
 	}
 
+	public record WorldChunk(String w, int x, int z) {}
 	public record Coords(int x, int y, int z) {}
 
 	@Override
@@ -269,6 +258,13 @@ public class Y0Plugin extends SubPluginBase {
 		disableRequested = true;
 	}
 
+	public boolean isWorldEnabled(World world) {
+		return isWorldEnabled(world.getName());
+	}
+	public boolean isWorldEnabled(String world) {
+		return enabledWorlds != null && enabledWorlds.contains(world);
+	}
+
 	public boolean isPlayerReady(Player player) {
 		ViaBlockIds mappings = viaIds;
 		return player != null && isEnabled() && mappings != null && initializedMappings == mappings
@@ -282,7 +278,7 @@ public class Y0Plugin extends SubPluginBase {
 		if (suspended == null || suspended.get() != player
 				|| !suspendedPlayers.remove(player.getUniqueId(), suspended)) return;
 		readyPlayers.add(player.getUniqueId());
-		boolean enabledWorld = enabledWorlds.contains(player.getWorld().getName());
+		boolean enabledWorld = isWorldEnabled(player.getWorld());
 		if (!enabledWorld) {
 			SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
 			return;
@@ -320,7 +316,7 @@ public class Y0Plugin extends SubPluginBase {
 	}
 
 	private void handlePacket(Player player, String subchannel) {
-		if (!enabledWorlds.contains(player.getWorld().getName()) && !"ready".equalsIgnoreCase(subchannel)) {
+		if (!isWorldEnabled(player.getWorld()) && !"ready".equalsIgnoreCase(subchannel)) {
 			SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(false));
 			return;
 		}
@@ -332,12 +328,13 @@ public class Y0Plugin extends SubPluginBase {
 				ViaBlockIds mappings = viaIds;
 				if (mappings != null && initializedMappings == mappings) resumePlayer(player, mappings);
 				break;
-			case "use_on_block":
-				break;
+			case "use_on_block": break;
 			case "ready":
 				if (kickOutdatedClients) {
 					player.kickPlayer("§cYour client is not compatible with the version of §6TuffX§c the server has installed!\n§7Please update your client.");
 				}
+				break;
+			default: break;
 		}
 	}
 
@@ -360,15 +357,7 @@ public class Y0Plugin extends SubPluginBase {
 						try {
 							Chunk chunk = world.getChunkAt(currentChunkX, currentChunkZ);
 							ChunkSnapshot snapshot = chunk.getChunkSnapshot(false, false, false);
-							ObjectArrayList<byte[]> pp = new ObjectArrayList<>(4);
-							cvt.clear();
-
-							for (int sy = -4; sy < 0; sy++) {
-								byte[] sectionData = createSectionPayload(snapshot, currentChunkX, currentChunkZ, sy, cvt);
-								if (sectionData != null) {
-									pp.add(sectionData);
-								}
-							}
+							ObjectArrayList<byte[]> pp = createSectionPayloads(snapshot, currentChunkX, currentChunkZ, cvt);
 
 							chunkCache.put(k, pp);
 							storeCombined(k, pp);
@@ -393,9 +382,8 @@ public class Y0Plugin extends SubPluginBase {
 				int currentChunkX = playerChunkX + x;
 				int currentChunkZ = playerChunkZ + z;
 
-				if (world.isChunkLoaded(currentChunkX, currentChunkZ)) {
+				if (world.isChunkLoaded(currentChunkX, currentChunkZ))
 					chunks.add(new int[]{currentChunkX, currentChunkZ, x * x + z * z});
-				}
 			}
 		}
 
@@ -406,7 +394,7 @@ public class Y0Plugin extends SubPluginBase {
 
 	private void sendY0ChunksBatched(Player player, String worldName, List<int[]> chunks, int startIndex) {
 		if (!player.isOnline() || !isPlayerReady(player) || !worldName.equals(player.getWorld().getName())
-				|| !enabledWorlds.contains(worldName) || startIndex >= chunks.size()) return;
+				|| !isWorldEnabled(worldName) || startIndex >= chunks.size()) return;
 
 		int endIndex = Math.min(startIndex + Y0_CHUNKS_PER_TICK, chunks.size());
 		for (int i = startIndex; i < endIndex; i++) {
@@ -422,13 +410,12 @@ public class Y0Plugin extends SubPluginBase {
 
 		if (endIndex < chunks.size()) {
 			final int nextStart = endIndex;
-			if (player.isOnline()) {
+			if (player.isOnline())
 				SchedulerCompat.runEntityLater(player, plugin, () -> sendY0ChunksBatched(player, worldName, chunks, nextStart), 1L);
-			}
 		}
 	}
 
-	private byte[] y0StatusPkt(boolean s) {
+	private @Nullable byte[] y0StatusPkt(boolean s) {
 		try (ByteArrayOutputStream bout = new ByteArrayOutputStream();
 			 DataOutputStream out = new DataOutputStream(bout)) {
 			out.writeUTF("y0_status");
@@ -437,7 +424,7 @@ public class Y0Plugin extends SubPluginBase {
 		} catch (IOException e) { return null; }
 	}
 
-	private byte[] dimensionChangePkt() {
+	private @Nullable byte[] dimensionChangePkt() {
 		try (ByteArrayOutputStream bout = new ByteArrayOutputStream();
 			 DataOutputStream out = new DataOutputStream(bout)) {
 			out.writeUTF("dimension_change");
@@ -449,18 +436,16 @@ public class Y0Plugin extends SubPluginBase {
 	public void onPlayerChangeWorld(PlayerChangedWorldEvent event) {
 		Player player = event.getPlayer();
 		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, dimensionChangePkt());
-		boolean isEnabledWorld = enabledWorlds.contains(player.getWorld().getName());
+		boolean isEnabledWorld = isWorldEnabled(player.getWorld());
 		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(isEnabledWorld));
-		if (isPlayerReady(player) && isEnabledWorld) {
-			resendChunksInView(player);
-		}
+		if (isPlayerReady(player) && isEnabledWorld) resendChunksInView(player);
 	}
 
 	@EventHandler(priority = EventPriority.MONITOR)
 	public void onPlayerJoin(PlayerJoinEvent event) {
 		Player player = event.getPlayer();
 		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, dimensionChangePkt());
-		boolean isEnabledWorld = enabledWorlds.contains(player.getWorld().getName());
+		boolean isEnabledWorld = isWorldEnabled(player.getWorld());
 		SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, y0StatusPkt(isEnabledWorld));
 	}
 
@@ -468,7 +453,7 @@ public class Y0Plugin extends SubPluginBase {
 		if (c == null || player == null || !player.isOnline() || !isPlayerReady(player)) return;
 		if (!c.getWorld().equals(player.getWorld())) return;
 
-		if (enabledWorlds != null && !enabledWorlds.contains(c.getWorld().getName())) return;
+		if (enabledWorlds != null && !isWorldEnabled(c.getWorld())) return;
 
 		final WorldChunk k = new WorldChunk(c.getWorld().getName(), c.getX(), c.getZ());
 		ObjectArrayList<byte[]> cachedData = chunkCache.getIfPresent(k);
@@ -496,14 +481,10 @@ public class Y0Plugin extends SubPluginBase {
 			final Object2ObjectOpenHashMap<BlockData, int[]> cvt = threadChunkData.get();
 			cvt.clear();
 			for (int sy = -4; sy < 0; sy++) {
-				if (!player.isOnline()) {
-					return;
-				}
+				if (!player.isOnline()) return;
 				try {
 					byte[] py = createSectionPayload(snapshot, chunkX, chunkZ, sy, cvt);
-					if (py != null) {
-						pp.add(py);
-					}
+					if (py != null) pp.add(py);
 				} catch (IOException e) {
 					severe("Payload creation failed: " + e.getMessage());
 				} catch (IllegalStateException e) {
@@ -515,7 +496,7 @@ public class Y0Plugin extends SubPluginBase {
 			storeCombined(k, pp);
 			if (!pp.isEmpty()) {
 				SchedulerCompat.runEntity(player, plugin, () -> {
-					if (!isPlayerReady(player) || !enabledWorlds.contains(k.w())
+					if (!isPlayerReady(player) || !isWorldEnabled(k.w())
 							|| !k.w().equals(player.getWorld().getName())) return;
 					for (byte[] py : pp) {
 						SchedulerCompat.sendPluginMessage(plugin, player, CHANNEL, py);
@@ -531,10 +512,10 @@ public class Y0Plugin extends SubPluginBase {
 		chunkCacheCombined.invalidate(k);
 	}
 
-	public byte[] getY0DataForChunk(Player player, int chunkX, int chunkZ) {
+	public @Nullable byte[] getY0DataForChunk(Player player, int chunkX, int chunkZ) {
 		if (!isPlayerReady(player)) return null;
 		World world = player.getWorld();
-		if (enabledWorlds == null || !enabledWorlds.contains(world.getName())) return null;
+		if (enabledWorlds == null || !isWorldEnabled(world)) return null;
 
 		WorldChunk k = new WorldChunk(world.getName(), chunkX, chunkZ);
 
@@ -551,7 +532,7 @@ public class Y0Plugin extends SubPluginBase {
 		return null;
 	}
 
-	private byte[] buildCombined(ObjectArrayList<byte[]> sections) {
+	private @Nullable byte[] buildCombined(ObjectArrayList<byte[]> sections) {
 		if (sections.isEmpty()) return null;
 		int totalLen = 0;
 		for (int i = 0, l = sections.size(); i < l; i++) {
@@ -569,15 +550,13 @@ public class Y0Plugin extends SubPluginBase {
 
 	private void storeCombined(@Nonnull WorldChunk k, ObjectArrayList<byte[]> sections) {
 		byte[] cb = buildCombined(sections);
-		if (cb != null) {
-			chunkCacheCombined.put(k, cb);
-		}
+		if (cb != null) chunkCacheCombined.put(k, cb);
 	}
 
 	public void preCacheY0Data(Player player, int chunkX, int chunkZ) {
 		if (!isPlayerReady(player)) return;
 		World world = player.getWorld();
-		if (enabledWorlds == null || !enabledWorlds.contains(world.getName())) return;
+		if (enabledWorlds == null || !isWorldEnabled(world)) return;
 
 		WorldChunk k = new WorldChunk(world.getName(), chunkX, chunkZ);
 		if (chunkCache.getIfPresent(k) != null) return;
@@ -593,16 +572,7 @@ public class Y0Plugin extends SubPluginBase {
 		executor.submit(() -> {
 			try {
 				if (chunkCache.getIfPresent(k) != null) return;
-				Object2ObjectOpenHashMap<BlockData, int[]> cvt = threadChunkData.get();
-				cvt.clear();
-				ObjectArrayList<byte[]> pp = new ObjectArrayList<>(4);
-
-				for (int sy = -4; sy < 0; sy++) {
-					byte[] sectionData = createSectionPayload(snapshot, chunkX, chunkZ, sy, cvt);
-					if (sectionData != null) {
-						pp.add(sectionData);
-					}
-				}
+				ObjectArrayList<byte[]> pp = createSectionPayloads(snapshot, chunkX, chunkZ, threadChunkData.get());
 
 				chunkCache.put(k, pp);
 				storeCombined(k, pp);
@@ -616,7 +586,7 @@ public class Y0Plugin extends SubPluginBase {
 			return;
 		}
 		World world = player.getWorld();
-		if (enabledWorlds == null || !enabledWorlds.contains(world.getName())) {
+		if (enabledWorlds == null || !isWorldEnabled(world)) {
 			callback.accept(null);
 			return;
 		}
@@ -658,16 +628,7 @@ public class Y0Plugin extends SubPluginBase {
 					callback.accept(cached.length > 0 ? cached : null);
 					return;
 				}
-				Object2ObjectOpenHashMap<BlockData, int[]> cvt = threadChunkData.get();
-				cvt.clear();
-				ObjectArrayList<byte[]> pp = new ObjectArrayList<>(4);
-
-				for (int sy = -4; sy < 0; sy++) {
-					byte[] sectionData = createSectionPayload(snapshot, chunkX, chunkZ, sy, cvt);
-					if (sectionData != null) {
-						pp.add(sectionData);
-					}
-				}
+				ObjectArrayList<byte[]> pp = createSectionPayloads(snapshot, chunkX, chunkZ, threadChunkData.get());
 
 				chunkCache.put(k, pp);
 				byte[] cb = buildCombined(pp);
@@ -684,19 +645,16 @@ public class Y0Plugin extends SubPluginBase {
 
 	@EventHandler
 	public synchronized void onPlayerQuit(PlayerQuitEvent event) {
-		if (chunkInjector != null) {
-			chunkInjector.eject(event.getPlayer());
-		}
+		if (chunkInjector != null) chunkInjector.eject(event.getPlayer());
 		readyPlayers.remove(event.getPlayer().getUniqueId());
 		WeakReference<Player> suspended = suspendedPlayers.get(event.getPlayer().getUniqueId());
-		if (suspended != null && suspended.get() == event.getPlayer()) {
+		if (suspended != null && suspended.get() == event.getPlayer())
 			suspendedPlayers.remove(event.getPlayer().getUniqueId(), suspended);
-		}
 	}
 
 	@EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
 	public void onChunkLoad(ChunkLoadEvent event) {
-		if (enabledWorlds == null || !enabledWorlds.contains(event.getWorld().getName())) return;
+		if (enabledWorlds == null || !isWorldEnabled(event.getWorld())) return;
 		if (!hasReadyPlayersInWorld(event.getWorld())) return;
 
 		Chunk chunk = event.getChunk();
@@ -714,16 +672,7 @@ public class Y0Plugin extends SubPluginBase {
 		executor.submit(() -> {
 			try {
 				if (chunkCache.getIfPresent(k) != null) return;
-				Object2ObjectOpenHashMap<BlockData, int[]> cvt = threadChunkData.get();
-				cvt.clear();
-				ObjectArrayList<byte[]> pp = new ObjectArrayList<>(4);
-
-				for (int sy = -4; sy < 0; sy++) {
-					byte[] sectionData = createSectionPayload(snapshot, chunkX, chunkZ, sy, cvt);
-					if (sectionData != null) {
-						pp.add(sectionData);
-					}
-				}
+				ObjectArrayList<byte[]> pp = createSectionPayloads(snapshot, chunkX, chunkZ, threadChunkData.get());
 
 				chunkCache.put(k, pp);
 				storeCombined(k, pp);
@@ -731,11 +680,21 @@ public class Y0Plugin extends SubPluginBase {
 		});
 	}
 
-	byte[] createSectionPayload(ChunkSnapshot s, int x, int z, int sy, Object2ObjectOpenHashMap<BlockData, int[]> c) throws IOException {
-		ViaBlockIds mappings = viaIds;
-		if (!isEnabled() || mappings == null || initializedMappings != mappings) {
-			throw new IllegalStateException("Y0 block mappings are not initialized");
+	private @Nonnull ObjectArrayList<byte[]> createSectionPayloads(ChunkSnapshot snapshot, int chunkX, int chunkZ,
+			Object2ObjectOpenHashMap<BlockData, int[]> cvt) throws IOException {
+		cvt.clear();
+		ObjectArrayList<byte[]> sections = new ObjectArrayList<>(4);
+		for (int sy = -4; sy < 0; sy++) {
+			byte[] sectionData = createSectionPayload(snapshot, chunkX, chunkZ, sy, cvt);
+			if (sectionData != null) sections.add(sectionData);
 		}
+		return sections;
+	}
+
+	@Nullable byte[] createSectionPayload(ChunkSnapshot s, int x, int z, int sy, Object2ObjectOpenHashMap<BlockData, int[]> c) throws IOException {
+		ViaBlockIds mappings = viaIds;
+		if (!isEnabled() || mappings == null || initializedMappings != mappings)
+			throw new IllegalStateException("Y0 block mappings are not initialized");
 		// Ensure thread-local buffer is exactly 12,288 bytes to prevent overflow
 		byte[] bd = threadData.get();
 		Arrays.fill(bd, (byte) 0);
@@ -768,9 +727,7 @@ public class Y0Plugin extends SubPluginBase {
 					bd[linear + 2] = pl;
 					if (linear + 3 > idx) idx = linear + 3;
 
-					if (lb != 0 || pl != 0) {
-						hasContent = true;
-					}
+					if (lb != 0 || pl != 0) hasContent = true;
 				}
 			}
 		}
@@ -795,7 +752,6 @@ public class Y0Plugin extends SubPluginBase {
 	public void onBlockBreak(BlockBreakEvent event) {
 		if (event.getBlock().getY() < 0) {
 			handleBlockChange(event.getBlock().getLocation(), event.getBlock().getBlockData(), Material.AIR.createBlockData());
-			invalidateChunkCache(event.getBlock().getWorld(), event.getBlock().getX(), event.getBlock().getZ());
 		}
 	}
 
@@ -803,7 +759,6 @@ public class Y0Plugin extends SubPluginBase {
 	public void onBlockPlace(BlockPlaceEvent event) {
 		if (event.getBlock().getY() < 0) {
 			handleBlockChange(event.getBlock().getLocation(), event.getBlockReplacedState().getBlockData(), event.getBlock().getBlockData());
-			invalidateChunkCache(event.getBlock().getWorld(), event.getBlock().getX(), event.getBlock().getZ());
 		}
 	}
 
@@ -815,9 +770,7 @@ public class Y0Plugin extends SubPluginBase {
 			final World world = loc.getWorld();
 			SchedulerCompat.runRegionLater(plugin, loc, () -> {
 				if (!isEnabled() || viaIds == null) return;
-				BlockData ud = world.getBlockData(loc);
-				sendSingleBlockUpdate(loc, ud);
-				invalidateChunkCache(world, loc.getBlockX(), loc.getBlockZ());
+				sendSingleBlockUpdate(loc, world.getBlockData(loc));
 			}, 1L);
 		}
 	}
@@ -831,7 +784,6 @@ public class Y0Plugin extends SubPluginBase {
 			SchedulerCompat.runRegionLater(plugin, loc, () -> {
 				if (!isEnabled() || viaIds == null) return;
 				sendSingleBlockUpdate(loc, Material.AIR.createBlockData());
-				invalidateChunkCache(loc.getWorld(), loc.getBlockX(), loc.getBlockZ());
 			}, 1L);
 		}
 	}
@@ -843,7 +795,6 @@ public class Y0Plugin extends SubPluginBase {
 			SchedulerCompat.runRegionLater(plugin, block.getLocation(), () -> {
 				if (!isEnabled() || viaIds == null) return;
 				sendSingleBlockUpdate(block.getLocation(), block.getBlockData());
-				invalidateChunkCache(block.getWorld(), block.getX(), block.getZ());
 			}, 1L);
 		}
 	}
@@ -868,13 +819,14 @@ public class Y0Plugin extends SubPluginBase {
 		} catch (IOException e) {
 			severe("Failed to create single block update payload: " + e.getMessage());
 		}
+		invalidateChunkCache(loc.getWorld(), loc.getBlockX(), loc.getBlockZ());
 	}
 
 	public static int getEmission(BlockData data) {
 		if (getLightEmissionMethod != null) {
 			try {
 				return (int) getLightEmissionMethod.invoke(data);
-			} catch (Exception e) {}
+			} catch (Exception e) {/* ignored */}
 		}
 		return legacy_light_map.getOrDefault(data.getMaterial(), 0);
 	}
@@ -885,9 +837,7 @@ public class Y0Plugin extends SubPluginBase {
 		boolean ne = getEmission(nd) > 0;
 		boolean oo = od.getMaterial().isOccluding();
 		boolean no = nd.getMaterial().isOccluding();
-		if (oe != ne || oo != no) {
-			sendLightUpdate(loc);
-		}
+		if (oe != ne || oo != no) sendLightUpdate(loc);
 	}
 
 	private void sendLightUpdate(Location loc) {
@@ -934,13 +884,11 @@ public class Y0Plugin extends SubPluginBase {
 
 		SchedulerCompat.runGlobal(plugin, () -> {
 			for (Player player : Bukkit.getOnlinePlayers()) {
-				if (!player.isOnline() || !isPlayerReady(player)) continue;
-				if (!world.equals(player.getWorld())) continue;
-				if (player.getLocation().distanceSquared(loc) >= 4096) continue;
+				if (!player.isOnline() || !isPlayerReady(player) || !world.equals(player.getWorld())
+						|| player.getLocation().distanceSquared(loc) >= 4096) continue;
 				SchedulerCompat.runEntity(player, plugin, () -> {
-					if (!player.isOnline() || !isPlayerReady(player)) return;
-					if (!world.equals(player.getWorld())) return;
-					if (player.getLocation().distanceSquared(loc) >= 4096) return;
+					if (!player.isOnline() || !isPlayerReady(player) || !world.equals(player.getWorld())
+							|| player.getLocation().distanceSquared(loc) >= 4096) return;
 					player.sendPluginMessage(plugin, CHANNEL, payload);
 				});
 			}
@@ -977,9 +925,7 @@ public class Y0Plugin extends SubPluginBase {
 	private boolean hasReadyPlayersInWorld(World world) {
 		for (UUID playerId : readyPlayers) {
 			Player player = plugin.getServer().getPlayer(playerId);
-			if (player != null && player.isOnline() && world.equals(player.getWorld())) {
-				return true;
-			}
+			if (player != null && player.isOnline() && world.equals(player.getWorld())) return true;
 		}
 		return false;
 	}
