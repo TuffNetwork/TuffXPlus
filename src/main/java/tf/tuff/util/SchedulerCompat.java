@@ -75,10 +75,14 @@ public final class SchedulerCompat {
 
 	public static void sendPluginMessage(Plugin plugin, Player player, String channel, byte[] payload) {
 		if (player == null || channel == null || payload == null || !player.isOnline()) return;
-		runEntity(player, plugin, () -> {
-			if (!player.isOnline() || !PacketEvents.getAPI().isInitialized()) return;
-			WrapperPlayServerPluginMessage packet = new WrapperPlayServerPluginMessage(channel, payload);
-			PacketEvents.getAPI().getPlayerManager().sendPacket(player, packet);
-		});
+		runEntity(player, plugin, () -> sendPluginMessageNow(player, channel, payload));
+	}
+
+	/** Sends a plugin message from the player's scheduler. */
+	public static void sendPluginMessageNow(Player player, String channel, byte[] payload) {
+		if (player == null || channel == null || payload == null || !player.isOnline()
+				|| !PacketEvents.getAPI().isInitialized()) return;
+		WrapperPlayServerPluginMessage packet = new WrapperPlayServerPluginMessage(channel, payload);
+		PacketEvents.getAPI().getPlayerManager().sendPacket(player, packet);
 	}
 }

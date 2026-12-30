@@ -10,20 +10,20 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 import org.bukkit.GameMode;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
 import org.bukkit.event.entity.EntityToggleSwimEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 
 import tf.tuff.TuffX;
+import tf.tuff.base.SubPluginBase;
 import tf.tuff.tuffactions.creative.CreativeMenu;
 import tf.tuff.tuffactions.restrictions.Restrictions;
 import tf.tuff.tuffactions.swimming.Swimming;
 import tf.tuff.util.SchedulerCompat;
 
-public class TuffActions {
+public class TuffActions extends SubPluginBase {
 
 	public static final String CHANNEL = "eagler:tuffactions";
 
@@ -31,15 +31,17 @@ public class TuffActions {
 	private CreativeMenu creativeManager;
 	private Restrictions restrictions;
 	
-	public final TuffX plugin;
-
 	public static final Set<UUID> tuffPlayers = ConcurrentHashMap.newKeySet();
 
 	public TuffActions(TuffX plugin){
-		this.plugin = plugin;
+		super(plugin, "TuffActions");
+		setListener(this);
+		setChannel(CHANNEL);
 	}
 
-	private void loadConfig() {
+	@Override
+	protected void loadConfig() {
+		setEnabled(true);
 		info("TuffActions has been enabled");
 		info("Enabling features...");
 
@@ -48,32 +50,31 @@ public class TuffActions {
 		restrictions.onConfigLoad();
 	}
 
-	public void onTuffXReload() {
-		loadConfig();
-
-		info("Misc features reloaded.");
-	}
-
+	@Override
 	public void onTuffXEnable() {
 		this.swimmingManager = new Swimming(this);
 		this.creativeManager = new CreativeMenu(this);
 		this.restrictions = new Restrictions(this);
 
-		plugin.getConfig().options().copyDefaults(true);
-		loadConfig();
-		info("Finished enabling features.");
-
-		plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, "eagler:tuffactions");
-		plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin, "eagler:tuffactions", plugin);
+		super.onTuffXEnable();
 	}
 
-	public boolean onTuffXCommand(CommandSender sender, Command command, String label, String[] args) {
-		if (command.getName().equalsIgnoreCase("restrictions")) return this.restrictions.onTuffXCommand(sender, command, label, args);
-		return true;
+	@Override
+	protected void onDisable() {
+		if (swimmingManager != null) swimmingManager.onPluginDisable();
+		if (creativeManager != null) creativeManager.onPluginDisable();
+		if (restrictions != null) restrictions.onPluginDisable();
+		tuffPlayers.clear();
 	}
 
-	public void handlePacket(Player player, byte[] message) {
-		if (player == null || message == null || message.length < 13) return;
+	public Restrictions getRestrictions() {
+		return restrictions;
+	}
+
+	@Override
+	public void onPluginMessageReceived(String channel, Player player, byte[] message) {
+		if (player == null || !player.isOnline() || !CHANNEL.equals(channel)) return;
+		if (message == null || message.length < 13) return;
 		try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
 			in.readInt();
 			in.readInt();
@@ -84,12 +85,43 @@ public class TuffActions {
 			in.readFully(actionBytes);
 			String action = new String(actionBytes, StandardCharsets.UTF_8);
 
+			// Validate action payloads
+
+			boolean state = false;
+			String item = null;
+			String blockName = null;
+			int amount = 0;
+			int hotbarSlot = 0;
+
+			if ("swimming_state".equals(action) || "elytra_state".equals(action)) {
+				if (in.available() < 1) return;
+				state = in.readBoolean();
+			} else if ("give_creative_item".equals(action)) {
+				if (in.available() < 1) return;
+				int itemLength = in.readUnsignedByte();
+				if (in.available() < itemLength + Integer.BYTES) return;
+				byte[] itemBytes = new byte[itemLength];
+				in.readFully(itemBytes);
+				item = new String(itemBytes, StandardCharsets.UTF_8);
+				amount = in.readInt();
+			} else if ("pick_viablock".equals(action)) {
+				if (in.available() < 1) return;
+				int blockLength = in.readUnsignedByte();
+				if (in.available() < blockLength + 1) return;
+				byte[] blockBytes = new byte[blockLength];
+				in.readFully(blockBytes);
+				blockName = new String(blockBytes, StandardCharsets.UTF_8);
+				hotbarSlot = in.readUnsignedByte();
+			}
+
+			// Only if payload is valid: mark as Tuff and continue
+
 			tuffPlayers.add(player.getUniqueId());
 
 			if ("swimming_state".equals(action)) {
-				swimmingManager.handleSwimState(player, in.readBoolean());
+				swimmingManager.handleSwimState(player, state);
 			} else if ("elytra_state".equals(action)) {
-				swimmingManager.handleElytraState(player, in.readBoolean());
+				swimmingManager.handleElytraState(player, state);
 			} else if ("swim_ready".equals(action)){
 				swimmingManager.handleSwimReady(player);
 			} else if ("creative_ready".equals(action)){
@@ -97,22 +129,10 @@ public class TuffActions {
 			} else if ("give_creative_item".equals(action)){
 				if (!creativeManager.isEnabled()) return;
 				if (player.getGameMode() != GameMode.CREATIVE) return;
-				int itemLength = in.readUnsignedByte();
-				if (in.available() < itemLength + Integer.BYTES) return;
-				byte[] itemBytes = new byte[itemLength];
-				in.readFully(itemBytes);
-				String item = new String(itemBytes, StandardCharsets.UTF_8);
-				int amount = in.readInt();
 				creativeManager.handlePlaceholderTaken(player, item, amount);
 			} else if ("pick_viablock".equals(action)){
 				if (!creativeManager.isEnabled()) return;
 				if (player.getGameMode() != GameMode.CREATIVE) return;
-				int blockLength = in.readUnsignedByte();
-				if (in.available() < blockLength + 1) return;
-				byte[] blockBytes = new byte[blockLength];
-				in.readFully(blockBytes);
-				String blockName = new String(blockBytes, StandardCharsets.UTF_8);
-				int hotbarSlot = in.readUnsignedByte();
 				creativeManager.handlePickViablock(player, blockName, hotbarSlot);
 			} else if ("restrictions_ready".equals(action)) {
 				restrictions.handleRestrictionsReady(player);
@@ -130,26 +150,20 @@ public class TuffActions {
 		SchedulerCompat.sendPluginMessage(plugin, player, channel, payload);
 	}
 
-	public void handlePlayerQuit(PlayerQuitEvent event) {
+	@EventHandler
+	public void onPlayerQuit(PlayerQuitEvent event) {
 		swimmingManager.handlePlayerQuit(event);
 		tuffPlayers.remove(event.getPlayer().getUniqueId());
 	}
 
-	public void handleToggleSwim(EntityToggleSwimEvent event) {
+	@EventHandler
+	public void onToggleSwim(EntityToggleSwimEvent event) {
 		swimmingManager.handleToggleSwim(event);
 	}
 
-	public void handlePlayerInventoryClick(InventoryClickEvent event) {
+	@EventHandler
+	public void onPlayerInventoryClick(InventoryClickEvent event) {
 		creativeManager.onPlayerInventoryClick(event);
 	}
 
-	public void log(Level level, String msg, Throwable e) {
-		plugin.getLogger().log(level, "[TuffActions] "+msg, e);
-	}
-	public void log(Level level, String msg) {
-		plugin.getLogger().log(level, "[TuffActions] "+msg);
-	}
-	public void info(String msg) {
-		log(Level.INFO, msg);
-	}
 }

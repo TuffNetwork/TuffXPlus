@@ -3,12 +3,17 @@ package tf.tuff.viaentities;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import it.unimi.dsi.fastutil.ints.IntList;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
 import org.bukkit.entity.Player;
 
 import com.google.common.io.ByteArrayDataOutput;
 import com.google.common.io.ByteStreams;
-
-import tf.tuff.util.SchedulerCompat;
 
 public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 
@@ -17,9 +22,13 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 	private final EntityMappingManager entityMappingManager;
 
 	public EntityDataHandler(ViaEntitiesPlugin plugin, Player player) {
+		this(plugin, player, plugin.entityMappingManager);
+	}
+
+	EntityDataHandler(ViaEntitiesPlugin plugin, Player player, EntityMappingManager mappings) {
 		this.plugin = plugin;
 		this.player = player;
-		this.entityMappingManager = plugin.entityMappingManager;
+		this.entityMappingManager = mappings;
 	}
 
 	@Override
@@ -31,7 +40,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 			try {
 				Iterable<?> packets = null;
 
-				for (java.lang.reflect.Method m : msg.getClass().getMethods()) {
+				for (Method m : msg.getClass().getMethods()) {
 					if (m.getName().equals("subPackets") && m.getParameterCount() == 0) {
 						Object result = m.invoke(msg);
 						if (result instanceof Iterable) {
@@ -45,7 +54,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 					Class<?> clazz = msg.getClass();
 					outer:
 					while (clazz != null) {
-						for (java.lang.reflect.Field f : clazz.getDeclaredFields()) {
+						for (Field f : clazz.getDeclaredFields()) {
 							f.setAccessible(true);
 							Object val = f.get(msg);
 							if (val instanceof Iterable) {
@@ -68,8 +77,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 						}
 					}
 				}
-			} catch (Exception e) {
-			}
+			} catch (Exception e) {/* ignored */}
 		}
 
 		boolean isSpawnPacket = className.contains("SpawnEntity") || className.contains("AddEntity") ||
@@ -80,82 +88,66 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 
 		if (!isSpawnPacket) {
 			try {
-				java.lang.reflect.Method getTypeMethod = msg.getClass().getMethod("getType");
-				java.lang.reflect.Method getIdMethod = msg.getClass().getMethod("getId");
+				Method getTypeMethod = msg.getClass().getMethod("getType");
+				Method getIdMethod = msg.getClass().getMethod("getId");
 				if (getTypeMethod != null && getIdMethod != null) {
 					Object typeResult = getTypeMethod.invoke(msg);
 					if (typeResult != null && typeResult.toString().contains("entity")) {
 						isSpawnPacket = true;
 					}
 				}
-			} catch (NoSuchMethodException e) {
-			} catch (Exception e) {
-			}
+			} catch (Exception e) {/* ignored */}
 		}
 
 		if (isSpawnPacket) {
-			try {
-				handleSpawnPacket(msg);
-			} catch (Exception e) {
-			}
+			try { handleSpawnPacket(msg); }
+			catch (Exception e) {/* ignored */}
 		} else if (className.contains("EntityMetadata") || className.contains("SetEntityData") ||
 				   simpleClassName.equals("PacketPlayOutEntityMetadata") ||
 				   simpleClassName.equals("ClientboundSetEntityDataPacket")) {
 			try {
 				int entityId = getIntField(msg, "a", "id", "entityId");
-				if (entityId != -1) {
-					sendEntityMetadata(entityId, null);
-				}
-			} catch (Exception e) {
-			}
+				if (entityId != -1) sendEntityMetadata(entityId, null);
+			} catch (Exception e) {/* ignored */}
 		} else if (className.contains("Animation") ||
 				   simpleClassName.equals("PacketPlayOutAnimation") ||
 				   simpleClassName.equals("ClientboundAnimatePacket")) {
 			try {
 				int entityId = getIntField(msg, "a", "id", "entityId");
 				int animationType = getIntField(msg, "b", "action", "animationType");
-				if (entityId != -1) {
-					sendEntityAnimation(entityId, animationType);
-				}
-			} catch (Exception e) {
-			}
+				if (entityId != -1) sendEntityAnimation(entityId, animationType);
+			} catch (Exception e) {/* ignored */}
 		} else if (className.contains("EntityDestroy") || className.contains("RemoveEntities") ||
 				   simpleClassName.equals("PacketPlayOutEntityDestroy") ||
 				   simpleClassName.equals("ClientboundRemoveEntitiesPacket")) {
-			try {
-				handleDestroyPacket(msg);
-			} catch (Exception e) {
-			}
+			try { handleDestroyPacket(msg); }
+			catch (Exception e) {/* ignored */}
 		}
 
 		super.write(ctx, msg, promise);
 	}
 
-	private void handleSpawnPacket(Object msg) throws Exception {
+	private void handleSpawnPacket(Object msg) throws IllegalArgumentException, IllegalAccessException {
 		int entityId = -1;
 		Object entityTypeObj = null;
 		double x = 0, y = 0, z = 0;
 		float yaw = 0, pitch = 0;
 
-		java.util.List<Double> doubles = new java.util.ArrayList<>();
-		java.util.List<Byte> bytes = new java.util.ArrayList<>();
+		List<Double> doubles = new ArrayList<>();
+		List<Byte> bytes = new ArrayList<>();
 
-		for (java.lang.reflect.Field field : msg.getClass().getDeclaredFields()) {
+		for (Field field : msg.getClass().getDeclaredFields()) {
 			field.setAccessible(true);
 			Object value = field.get(msg);
 			String typeName = field.getType().getName();
 
 			if (value == null) continue;
 
-			if (typeName.contains("EntityType") || typeName.contains("EntityTypes")) {
+			if (typeName.contains("EntityType") || typeName.contains("EntityTypes"))
 				entityTypeObj = value;
-			} else if (value instanceof Integer && entityId == -1) {
-				entityId = (Integer) value;
-			} else if (value instanceof Double) {
-				doubles.add((Double) value);
-			} else if (value instanceof Byte) {
-				bytes.add((Byte) value);
-			}
+			else if (value instanceof Integer i && entityId == -1) entityId = i;
+			else if (value instanceof Double d) doubles.add(d);
+			else if (value instanceof Byte b) bytes.add(b);
 		}
 
 		if (doubles.size() >= 3) {
@@ -180,26 +172,23 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		}
 	}
 
-	private void handleDestroyPacket(Object msg) throws Exception {
-		for (java.lang.reflect.Field field : msg.getClass().getDeclaredFields()) {
+	private void handleDestroyPacket(Object msg) throws IllegalArgumentException, IllegalAccessException {
+		for (Field field : msg.getClass().getDeclaredFields()) {
 			field.setAccessible(true);
 			Object value = field.get(msg);
-			if (value instanceof it.unimi.dsi.fastutil.ints.IntList) {
-				it.unimi.dsi.fastutil.ints.IntList idList = (it.unimi.dsi.fastutil.ints.IntList) value;
+			if (value instanceof IntList idList) {
 				for (int i = 0; i < idList.size(); i++) {
 					sendEntityDestroy(idList.getInt(i));
 				}
 				return;
-			} else if (value instanceof int[]) {
-				for (int id : (int[]) value) {
+			} else if (value instanceof int[] intArr) {
+				for (int id : intArr) {
 					sendEntityDestroy(id);
 				}
 				return;
-			} else if (value instanceof java.util.List) {
-				for (Object item : (java.util.List<?>) value) {
-					if (item instanceof Integer) {
-						sendEntityDestroy((Integer) item);
-					}
+			} else if (value instanceof List) {
+				for (Object item : (List<?>) value) {
+					if (item instanceof Integer i) sendEntityDestroy(i);
 				}
 				return;
 			}
@@ -209,12 +198,12 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 	private int getIntField(Object msg, String... fieldNames) {
 		for (String name : fieldNames) {
 			try {
-				java.lang.reflect.Field field = msg.getClass().getDeclaredField(name);
+				Field field = msg.getClass().getDeclaredField(name);
 				field.setAccessible(true);
 				Object value = field.get(msg);
-				if (value instanceof Integer) return (Integer) value;
-				if (value instanceof Number) return ((Number) value).intValue();
-			} catch (Exception ignored) {}
+				if (value instanceof Integer i) return i;
+				if (value instanceof Number n) return n.intValue();
+			} catch (Exception e) {/* ignored */}
 		}
 		return -1;
 	}
@@ -222,12 +211,12 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 	private double getDoubleField(Object msg, String... fieldNames) {
 		for (String name : fieldNames) {
 			try {
-				java.lang.reflect.Field field = msg.getClass().getDeclaredField(name);
+				Field field = msg.getClass().getDeclaredField(name);
 				field.setAccessible(true);
 				Object value = field.get(msg);
-				if (value instanceof Double) return (Double) value;
-				if (value instanceof Number) return ((Number) value).doubleValue();
-			} catch (Exception ignored) {}
+				if (value instanceof Double d) return d;
+				if (value instanceof Number n) return n.doubleValue();
+			} catch (Exception e) {/* ignored */}
 		}
 		return 0.0;
 	}
@@ -235,13 +224,13 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 	private float getAngleField(Object msg, String... fieldNames) {
 		for (String name : fieldNames) {
 			try {
-				java.lang.reflect.Field field = msg.getClass().getDeclaredField(name);
+				Field field = msg.getClass().getDeclaredField(name);
 				field.setAccessible(true);
 				Object value = field.get(msg);
-				if (value instanceof Byte) return ((Byte) value) * 360.0f / 256.0f;
-				if (value instanceof Float) return (Float) value;
-				if (value instanceof Number) return ((Number) value).floatValue();
-			} catch (Exception ignored) {}
+				if (value instanceof Byte b) return b * 360.0f / 256.0f;
+				if (value instanceof Float f) return f;
+				if (value instanceof Number n) return n.floatValue();
+			} catch (Exception e) {/* ignored */}
 		}
 		return 0.0f;
 	}
@@ -249,10 +238,10 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 	private Object getField(Object msg, String... fieldNames) {
 		for (String name : fieldNames) {
 			try {
-				java.lang.reflect.Field field = msg.getClass().getDeclaredField(name);
+				Field field = msg.getClass().getDeclaredField(name);
 				field.setAccessible(true);
 				return field.get(msg);
-			} catch (Exception ignored) {}
+			} catch (Exception e) {/* ignored */}
 		}
 		return null;
 	}
@@ -268,9 +257,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		if (typeStr.contains("ResourceKey[minecraft:entity_type / minecraft:")) {
 			int start = typeStr.indexOf("minecraft:", typeStr.indexOf("minecraft:") + 10) + 10;
 			int end = typeStr.indexOf("]", start);
-			if (end > start) {
-				return "minecraft:" + typeStr.substring(start, end);
-			}
+			if (end > start) return "minecraft:" + typeStr.substring(start, end);
 		}
 
 		if (typeStr.contains("entity_type.minecraft.")) {
@@ -286,9 +273,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 			return "minecraft:" + typeStr.substring(start, end);
 		}
 
-		if (typeStr.startsWith("minecraft:")) {
-			return typeStr;
-		}
+		if (typeStr.startsWith("minecraft:")) return typeStr;
 
 		if (typeStr.contains("minecraft:")) {
 			int start = typeStr.indexOf("minecraft:");
@@ -323,7 +308,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		out.writeFloat(pitch);
 
 		byte[] data = out.toByteArray();
-		SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
+		plugin.sendClientMessage(player, entityMappingManager, data);
 	}
 
 	private void sendEntityMetadata(int entityId, Object packedItems) {
@@ -334,45 +319,42 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 			out.writeUTF("ENTITY_METADATA");
 			out.writeInt(entityId);
 
-			if (packedItems instanceof java.util.List) {
-				java.util.List<?> items = (java.util.List<?>) packedItems;
+			if (packedItems instanceof List) {
+				List<?> items = (List<?>) packedItems;
 				out.writeInt(items.size());
 
 				for (Object item : items) {
-					java.lang.reflect.Method getIdMethod = item.getClass().getMethod("id");
+					Method getIdMethod = item.getClass().getMethod("id");
 					int metaId = (int) getIdMethod.invoke(item);
 					out.writeInt(metaId);
 
-					java.lang.reflect.Method getValueMethod = item.getClass().getMethod("value");
+					Method getValueMethod = item.getClass().getMethod("value");
 					Object value = getValueMethod.invoke(item);
 
-					if (value instanceof Boolean) {
+					if (value instanceof Boolean b) {
 						out.writeByte(0);
-						out.writeBoolean((Boolean) value);
-					} else if (value instanceof Integer) {
+						out.writeBoolean(b);
+					} else if (value instanceof Integer i) {
 						out.writeByte(1);
-						out.writeInt((Integer) value);
-					} else if (value instanceof Float) {
+						out.writeInt(i);
+					} else if (value instanceof Float f) {
 						out.writeByte(2);
-						out.writeFloat((Float) value);
-					} else if (value instanceof String) {
+						out.writeFloat(f);
+					} else if (value instanceof String s) {
 						out.writeByte(3);
-						out.writeUTF((String) value);
-					} else if (value instanceof Byte) {
+						out.writeUTF(s);
+					} else if (value instanceof Byte b) {
 						out.writeByte(4);
-						out.writeByte((Byte) value);
-					} else {
-						out.writeByte(-1);
-					}
+						out.writeByte(b);
+					} else out.writeByte(-1);
 				}
 			} else {
 				out.writeInt(0);
 			}
 
 			byte[] data = out.toByteArray();
-			SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
-		} catch (Exception e) {
-		}
+			plugin.sendClientMessage(player, entityMappingManager, data);
+		} catch (Exception e) {/* ignored */}
 	}
 
 	private void sendEntityAnimation(int entityId, int animationType) {
@@ -384,7 +366,7 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		out.writeInt(animationType);
 
 		byte[] data = out.toByteArray();
-		SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
+		plugin.sendClientMessage(player, entityMappingManager, data);
 	}
 
 	private void sendEntityDestroy(int entityId) {
@@ -395,6 +377,6 @@ public class EntityDataHandler extends ChannelOutboundHandlerAdapter {
 		out.writeInt(entityId);
 
 		byte[] data = out.toByteArray();
-		SchedulerCompat.sendPluginMessage(plugin.plugin, player, ViaEntitiesPlugin.CLIENTBOUND_CHANNEL, data);
+		plugin.sendClientMessage(player, entityMappingManager, data);
 	}
 }

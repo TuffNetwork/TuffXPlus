@@ -5,21 +5,28 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.netty.buffer.AbstractByteBufAllocator;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPromise;
+import io.netty.channel.EventLoop;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ResourceLeakDetector;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
@@ -197,6 +204,163 @@ class ChunkHandlerTest {
 	}
 
 	@Test
+	void releasesOriginalBufferWhenReplacementConstructionThrowsError() {
+		TestChunkHandler handler = new TestChunkHandler(null, null);
+		EmbeddedChannel channel = new EmbeddedChannel(handler);
+		OutOfMemoryError error = new OutOfMemoryError("allocation failed");
+		channel.config().setAllocator(new ErrorFailingByteBufAllocator(error));
+		ChannelHandlerContext context = channel.pipeline().context(handler);
+		ByteBuf original = Unpooled.wrappedBuffer(new byte[]{1, 2, 3});
+		ChannelPromise promise = channel.newPromise();
+
+		assertSame(error, assertThrows(OutOfMemoryError.class,
+			() -> handler.writeWithData(context, original, promise, new byte[]{4, 5}, null)));
+
+		assertEquals(0, original.refCnt());
+		assertSame(error, promise.cause());
+		assertFalse(channel.finishAndReleaseAll());
+	}
+
+	@Test
+	void releasesQueuedPacketWhenCacheRequestThrowsError() {
+		TestChunkHandler handler = new TestChunkHandler(null, null);
+		AssertionError error = new AssertionError("cache request failed");
+		handler.requestError = error;
+		EmbeddedChannel channel = new EmbeddedChannel(handler);
+		ByteBuf original = chunkPacket(8, 9);
+		ChannelPromise promise = channel.newPromise();
+
+		assertSame(error, assertThrowsExactly(AssertionError.class,
+			() -> handler.write(channel.pipeline().context(handler), original, promise)));
+		handler.completeViaCache(0, new byte[]{1});
+		channel.runPendingTasks();
+
+		assertEquals(0, original.refCnt());
+		assertSame(error, promise.cause());
+		assertFalse(channel.finishAndReleaseAll());
+	}
+
+	@Test
+	void releasesUnclaimedPacketWhenRegionSchedulingThrowsError() {
+		TestChunkHandler handler = new TestChunkHandler(null, null);
+		AssertionError error = new AssertionError("region scheduling failed");
+		handler.regionError = error;
+		EmbeddedChannel channel = new EmbeddedChannel(handler);
+		ByteBuf original = blockChangePacket();
+		ChannelPromise promise = channel.newPromise();
+
+		assertSame(error, assertThrowsExactly(AssertionError.class,
+			() -> handler.write(channel.pipeline().context(handler), original, promise)));
+
+		assertEquals(0, original.refCnt());
+		assertSame(error, promise.cause());
+		assertFalse(channel.finishAndReleaseAll());
+	}
+
+	@Test
+	void doesNotReleaseQueuedPacketTwiceWhenInlineExecutionThenThrows() throws Exception {
+		byte[] viaData = {4, 5};
+		TestChunkHandler handler = new TestChunkHandler(null, null);
+		EmbeddedChannel channel = new EmbeddedChannel(handler);
+		AssertionError error = new AssertionError("scheduler failed after running task");
+		EventLoop realLoop = channel.eventLoop();
+		EventLoop loop = (EventLoop) Proxy.newProxyInstance(EventLoop.class.getClassLoader(), new Class<?>[]{EventLoop.class},
+			(proxy, method, args) -> {
+				if (method.getName().equals("execute")) {
+					((Runnable) args[0]).run();
+					throw error;
+				}
+				return invoke(method, realLoop, args);
+			});
+		Channel wrappedChannel = (Channel) Proxy.newProxyInstance(Channel.class.getClassLoader(), new Class<?>[]{Channel.class},
+			(proxy, method, args) -> method.getName().equals("eventLoop") ? loop : invoke(method, channel, args));
+		ChannelHandlerContext realContext = channel.pipeline().context(handler);
+		ChannelHandlerContext context = (ChannelHandlerContext) Proxy.newProxyInstance(
+			ChannelHandlerContext.class.getClassLoader(), new Class<?>[]{ChannelHandlerContext.class},
+			(proxy, method, args) -> method.getName().equals("channel") ? wrappedChannel : invoke(method, realContext, args));
+		handler.handlerAdded(context);
+		ByteBuf original = chunkPacket(8, 9);
+		byte[] originalData = ByteBufUtil.getBytes(original);
+		original.retain();
+		ChannelPromise promise = channel.newPromise();
+
+		handler.write(context, original, promise);
+		assertSame(error, assertThrows(AssertionError.class, () -> handler.completeViaCache(0, viaData)));
+		channel.flushOutbound();
+
+		assertEquals(1, original.refCnt());
+		original.release();
+		assertTrue(promise.isSuccess());
+		assertOutboundBytes(channel, concatenate(originalData, viaData));
+		assertFalse(channel.finishAndReleaseAll());
+	}
+
+	@Test
+	void releasesOriginalPacketAndPropagatesWriteError() {
+		TestChunkHandler handler = new TestChunkHandler(null, null);
+		EmbeddedChannel channel = new EmbeddedChannel(handler);
+		AssertionError error = new AssertionError("write failed");
+		ChannelHandlerContext context = (ChannelHandlerContext) Proxy.newProxyInstance(
+			ChannelHandlerContext.class.getClassLoader(), new Class<?>[]{ChannelHandlerContext.class},
+			(proxy, method, args) -> {
+				if (method.getName().equals("write")) {
+					((ByteBuf) args[0]).release();
+					throw error;
+				}
+				throw new UnsupportedOperationException(method.getName());
+			});
+		ByteBuf original = Unpooled.wrappedBuffer(new byte[]{1, 2, 3});
+		ChannelPromise promise = channel.newPromise();
+
+		assertSame(error, assertThrows(AssertionError.class,
+			() -> handler.writeWithData(context, original, promise, null, null)));
+
+		assertEquals(0, original.refCnt());
+		assertSame(error, promise.cause());
+		assertFalse(channel.finishAndReleaseAll());
+	}
+
+	@Test
+	void preservesOtherReferencesWhenOriginalWriteIsRejected() {
+		TestChunkHandler handler = new TestChunkHandler(null, null);
+		EmbeddedChannel channel = new EmbeddedChannel(handler);
+		EmbeddedChannel foreignChannel = new EmbeddedChannel();
+		ByteBuf original = Unpooled.wrappedBuffer(new byte[]{1, 2, 3}).retain();
+		ChannelPromise foreignPromise = foreignChannel.newPromise();
+
+		handler.writeWithData(channel.pipeline().context(handler), original, foreignPromise, null, null);
+
+		assertEquals(1, original.refCnt());
+		original.release();
+		assertTrue(foreignPromise.isDone());
+		assertFalse(foreignPromise.isSuccess());
+		assertFalse(channel.finishAndReleaseAll());
+		assertFalse(foreignChannel.finishAndReleaseAll());
+	}
+
+	@Test
+	void releasesUnclaimedPacketWhenAsyncRegionSupplierThrowsError() {
+		AssertionError error = new AssertionError("chunk lookup failed");
+		World world = (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
+			(proxy, method, args) -> {
+				if (method.getName().equals("isChunkLoaded")) throw error;
+				return null;
+			});
+		TestChunkHandler handler = new TestChunkHandler(null, null, 500, player(world));
+		EmbeddedChannel channel = new EmbeddedChannel(handler);
+		ByteBuf original = blockChangePacket();
+		ChannelPromise promise = channel.newPromise();
+
+		channel.pipeline().write(original, promise);
+		assertFalse(promise.isDone());
+		assertSame(error, assertThrows(AssertionError.class, handler::runPendingRegionTask));
+
+		assertEquals(0, original.refCnt());
+		assertSame(error, promise.cause());
+		assertFalse(channel.finishAndReleaseAll());
+	}
+
+	@Test
 	void releasesBuffersWhenReplacementWriteFails() {
 		TestChunkHandler handler = new TestChunkHandler(null, null);
 		EmbeddedChannel channel = new EmbeddedChannel(handler);
@@ -245,6 +409,10 @@ class ChunkHandlerTest {
 			.writeInt(chunkZ);
 	}
 
+	private static ByteBuf blockChangePacket() {
+		return Unpooled.buffer(9).writeByte(0x0B).writeLong(packBlockPosition(1, 2, 3));
+	}
+
 	private static void assertOutboundBytes(EmbeddedChannel channel, byte[] expected) {
 		ByteBuf outbound = channel.readOutbound();
 		assertNotNull(outbound);
@@ -262,13 +430,27 @@ class ChunkHandlerTest {
 		return result;
 	}
 
+	private static Object invoke(Method method, Object target, Object[] args) throws Throwable {
+		try {
+			return method.invoke(target, args);
+		} catch (InvocationTargetException error) {
+			throw error.getCause();
+		}
+	}
+
 	private static Player player() {
+		return player(null);
+	}
+
+	private static Player player(World world) {
 		UUID playerId = UUID.randomUUID();
 		return (Player) Proxy.newProxyInstance(
 			Player.class.getClassLoader(),
 			new Class<?>[]{Player.class},
 			(proxy, method, args) -> {
 				if (method.getName().equals("getUniqueId")) return playerId;
+				if (method.getName().equals("getWorld")) return world;
+				if (method.getName().equals("isOnline")) return true;
 				if (method.getName().equals("toString")) return "ChunkHandlerTestPlayer";
 				if (method.getName().equals("hashCode")) return System.identityHashCode(proxy);
 				if (method.getName().equals("equals")) return proxy == args[0];
@@ -281,13 +463,20 @@ class ChunkHandlerTest {
 		private final byte[] immediateData;
 		private final byte[] completedData;
 		private final List<Long> pendingRequests = new ArrayList<>();
+		private Error requestError;
+		private Error regionError;
+		private Runnable regionTask;
 
 		private TestChunkHandler(byte[] immediateData, byte[] completedData) {
 			this(immediateData, completedData, 500);
 		}
 
 		private TestChunkHandler(byte[] immediateData, byte[] completedData, long timeoutMs) {
-			super(null, null, player(), timeoutMs);
+			this(immediateData, completedData, timeoutMs, player());
+		}
+
+		private TestChunkHandler(byte[] immediateData, byte[] completedData, long timeoutMs, Player player) {
+			super(null, null, player, timeoutMs);
 			this.immediateData = immediateData;
 			this.completedData = completedData;
 		}
@@ -304,11 +493,23 @@ class ChunkHandlerTest {
 
 		@Override
 		void requestViaCache(int chunkX, int chunkZ, long requestId) {
+			if (requestError != null) throw requestError;
 			if (completedData != null) {
 				completeViaCache(requestId, completedData);
 			} else {
 				pendingRequests.add(requestId);
 			}
+		}
+
+		@Override
+		void runRegion(World world, int chunkX, int chunkZ, Runnable task) {
+			if (regionError != null) throw regionError;
+			regionTask = task;
+		}
+
+		private void runPendingRegionTask() {
+			assertNotNull(regionTask);
+			regionTask.run();
 		}
 
 		private void completePendingViaCaches(byte[] data) {
@@ -346,6 +547,19 @@ class ChunkHandlerTest {
 		@Override
 		public ByteBuf buffer(int initialCapacity) {
 			throw new IllegalStateException("allocation refused");
+		}
+	}
+
+	private static final class ErrorFailingByteBufAllocator extends TestByteBufAllocator {
+		private final Error error;
+
+		private ErrorFailingByteBufAllocator(Error error) {
+			this.error = error;
+		}
+
+		@Override
+		public ByteBuf buffer(int initialCapacity) {
+			throw error;
 		}
 	}
 

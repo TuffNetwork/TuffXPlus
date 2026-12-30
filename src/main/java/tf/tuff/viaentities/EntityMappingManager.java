@@ -28,7 +28,7 @@ public class EntityMappingManager {
 			JsonNode entitySizeNode = root.get("entity_size");
 
 			if (modernEntitiesNode != null) {
-				Iterator<Map.Entry<String, JsonNode>> fields = modernEntitiesNode.fields();
+				Iterator<Map.Entry<String, JsonNode>> fields = modernEntitiesNode.properties().iterator();
 				while (fields.hasNext()) {
 					Map.Entry<String, JsonNode> entry = fields.next();
 					String entityType = entry.getKey();

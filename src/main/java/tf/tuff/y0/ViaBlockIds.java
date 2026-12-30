@@ -29,7 +29,9 @@ public class ViaBlockIds {
 	private final Y0Plugin plugin;
 	private final String serverVersion;
 	private final File mappingsFile;
-	private Object2ObjectOpenHashMap<String, int[]> legacyMappings = new Object2ObjectOpenHashMap<>();
+	private volatile Object2ObjectOpenHashMap<String, int[]> legacyMappings = new Object2ObjectOpenHashMap<>();
+	private volatile boolean ready;
+	private volatile boolean failed;
 
 	public ViaBlockIds(TuffX pl) {
 		p = pl;
@@ -43,27 +45,39 @@ public class ViaBlockIds {
 	}
 
 	private void initializeMappings() {
-		try {
-			if (Via.getAPI() == null) {
+		boolean initialized;
+		if (!mappingsFile.exists()) {
+			try {
+				if (Via.getAPI() == null) {
+					plugin.severe("ViaVersion API not found! Is ViaVersion installed?");
+					failed = true;
+					return;
+				}
+			} catch (IllegalArgumentException e) {
 				plugin.severe("ViaVersion API not found! Is ViaVersion installed?");
+				failed = true;
 				return;
 			}
-		} catch (IllegalArgumentException e) {
-			plugin.severe("ViaVersion API not found! Is ViaVersion installed?");
-			return;
-		}
-
-		if (!mappingsFile.exists()) {
 			plugin.info("Mapping file not found, generating...");
 			if (!p.getDataFolder().exists()) {
 				p.getDataFolder().mkdirs();
 			}
-			generateMappings();
+			initialized = generateMappings();
 		} else {
 			plugin.info("Loading mappings from " + mappingsFile.getName());
-			loadMappings();
+			initialized = loadMappings();
 		}
+		if (!initialized) {
+			failed = true;
+			return;
+		}
+		ready = true;
+		plugin.onMappingsReady(this);
 	}
+
+	boolean isReady() { return ready; }
+
+	boolean hasFailed() { return failed; }
 
 	private static final int[] DEFAULT_LEGACY = {1, 0};
 
@@ -150,12 +164,12 @@ public class ViaBlockIds {
 		return new MappingFile(serverVers, null);
 	}
 
-	private void generateMappings() {
+	private boolean generateMappings() {
 		try {
 			MappingFile mapFile = findMappingFile(serverVersion);
 			if (mapFile.stream == null) {
 				plugin.severe("Failed to find mapping file for " + serverVersion + " in plugin resources!");
-				return;
+				return false;
 			}
 
 			ObjectMapper mapper = new ObjectMapper();
@@ -167,7 +181,11 @@ public class ViaBlockIds {
 
 			if (states == null) {
 				plugin.severe("'blockstates' key not found in JSON.");
-				return;
+				return false;
+			}
+			if (states.isEmpty()) {
+				plugin.severe("The mapping resource contains no block states.");
+				return false;
 			}
 
 			Object2ObjectOpenHashMap<String, int[]> newLegacyMappings = new Object2ObjectOpenHashMap<>();
@@ -182,7 +200,7 @@ public class ViaBlockIds {
 
 			if (protoPath == null) {
 				plugin.log(Level.SEVERE, "Protocol path is null!");
-				return;
+				return false;
 			}
 
 			for (int i = 0; i < states.size(); i++) {
@@ -217,55 +235,68 @@ public class ViaBlockIds {
 			mappingsFile.getParentFile().mkdirs();
 			mapper.writerWithDefaultPrettyPrinter().writeValue(mappingsFile, outputMap);
 			plugin.info("Successfully wrote mappings to " + mappingsFile.getName());
+			return true;
 
 		} catch (Exception e) {
 			plugin.log(Level.SEVERE, "Error generating legacy mappings.", e);
+			return false;
 		}
 	}
 
-	private void loadMappings() {
+	private boolean loadMappings() {
 		try {
 			ObjectMapper mapper = new ObjectMapper();
 			@SuppressWarnings("unchecked")
 			Map<String, Object> r = mapper.readValue(mappingsFile, Map.class);
+			if (r == null) {
+				plugin.severe("The mapping file contains a null JSON value.");
+				return false;
+			}
 			@SuppressWarnings("unchecked")
-			Map<String, List<Integer>> readMap = (Map<String, List<Integer>>) r.get("blockstates");
+			Map<String, Object> readMap = (Map<String, Object>) r.get("blockstates");
 
 			if (readMap == null) {
 				plugin.severe("Invalid format in mappings file. Regenerating...");
-				generateMappings();
-				return;
+				return generateMappings();
 			}
 
-			legacyMappings = new Object2ObjectOpenHashMap<>();
-			for (Map.Entry<String, List<Integer>> e : readMap.entrySet()) {
+			Object2ObjectOpenHashMap<String, int[]> loadedMappings = new Object2ObjectOpenHashMap<>();
+			for (Map.Entry<String, Object> e : readMap.entrySet()) {
 				String fullKey = e.getKey();
-				List<Integer> ll = e.getValue();
-
-				if (ll != null && ll.size() == 2) {
-					String blockName = fullKey.contains("[") ? fullKey.substring(0, fullKey.indexOf("[")) : fullKey;
-					int[] finalId;
-
-					switch (blockName) {
-						case "chest":
-							finalId = new int[]{54, 0};
-							break;
-						case "ender_chest":
-							finalId = new int[]{130, 0};
-							break;
-						case "trapped_chest":
-							finalId = new int[]{146, 0};
-							break;
-						default:
-							finalId = new int[]{ll.get(0), ll.get(1)};
-							break;
-					}
-					legacyMappings.put(fullKey, finalId);
+				if (!(e.getValue() instanceof List<?> ll) || ll.size() != 2
+						|| !(ll.get(0) instanceof Integer id) || !(ll.get(1) instanceof Integer data)) {
+					plugin.severe("Invalid block mapping for " + fullKey + ".");
+					return false;
 				}
+
+				String blockName = fullKey.contains("[") ? fullKey.substring(0, fullKey.indexOf("[")) : fullKey;
+				int[] finalId;
+				switch (blockName) {
+					case "chest":
+						finalId = new int[]{54, 0};
+						break;
+					case "ender_chest":
+						finalId = new int[]{130, 0};
+						break;
+					case "trapped_chest":
+						finalId = new int[]{146, 0};
+						break;
+					default:
+						finalId = new int[]{id, data};
+						break;
+				}
+				loadedMappings.put(fullKey, finalId);
 			}
+			if (loadedMappings.isEmpty()) {
+				plugin.severe("The mapping file contains no valid block states.");
+				return false;
+			}
+			legacyMappings = loadedMappings;
 			plugin.info("Loaded " + legacyMappings.size() + " legacy mappings.");
-		} catch (IOException e) {
+			return true;
+		} catch (IOException | ClassCastException e) {
 			plugin.log(Level.SEVERE, "Failed to load mappings file.", e);
+			return false;
 		}
 	}
 

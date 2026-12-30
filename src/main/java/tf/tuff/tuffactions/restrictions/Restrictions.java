@@ -10,20 +10,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 import org.bukkit.Bukkit;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
 import tf.tuff.tuffactions.TuffActionBase;
 import tf.tuff.tuffactions.TuffActions;
 
 public class Restrictions extends TuffActionBase {
-	private RestrictionsCommand commandHandler;
 	private Set<String> disallowed = ConcurrentHashMap.newKeySet();
 
 	public Restrictions(TuffActions actsPlugin) {
 		super(actsPlugin, "Restrictions", "restrictions");
-		this.commandHandler = new RestrictionsCommand(this, plugin);
+		new RestrictionsCommand(this, plugin);
 	}
 
 	public void loadConfig() {
@@ -85,15 +82,6 @@ public class Restrictions extends TuffActionBase {
 		} catch (IOException e) {
 			actsPlugin.log(Level.WARNING, "Failed to send Restriction "+key+" to " + player.getName(), e);
 		}
-	}
-
-	/*** COMMANDS ***/
-	public boolean onTuffXCommand(CommandSender sender, Command command, String label, String[] args) {
-		if (!isEnabled()) {
-			sender.sendMessage("Restrictions are currently disabled.");
-			return true;
-		}
-		return commandHandler.onCommand(sender, command, label, args);
 	}
 
 }
