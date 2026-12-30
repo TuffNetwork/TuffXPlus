@@ -49,17 +49,14 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		this.timeoutMs = timeoutMs;
 	}
 
-	private static class QueuedPacket {
-		final ByteBuf buf;
-		final ChannelPromise promise;
+	private static class QueuedPacket extends PacketOwnership {
 		volatile boolean viaReady;
 		volatile boolean y0Ready;
 		volatile byte[] viaData;
 		volatile byte[] y0Data;
 
 		QueuedPacket(ByteBuf buf, ChannelPromise promise) {
-			this.buf = buf;
-			this.promise = promise;
+			super(buf, promise);
 		}
 	}
 
@@ -67,7 +64,7 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 	 * Single-claim guard for one in-flight packet. The first caller to claim it owns the buffer and
 	 * the promise; every later caller must leave both alone.
 	 */
-	private static final class PacketOwnership {
+	private static class PacketOwnership {
 		final ByteBuf buf;
 		final ChannelPromise promise;
 		private final AtomicBoolean unclaimed = new AtomicBoolean(true);
@@ -169,8 +166,9 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 			if (!y0Ready) requestY0Cache(chunkX, chunkZ, requestId);
 
 			scheduleTimeout(requestId, q);
-		} catch (Exception error) {
+		} catch (Throwable error) {
 			removeAndFail(requestId, q, error);
+			if (!(error instanceof Exception)) throw error;
 		}
 	}
 
@@ -206,16 +204,17 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 		// The region task may run synchronously, so only the first claimant may write or release the
 		// packet. Every other path must leave the buffer alone.
 		PacketOwnership packet = new PacketOwnership(buf, promise);
-		dispatchOrFail(packet, () -> SchedulerCompat.runRegion(viaBlocks.plugin.plugin, world, chunkX, chunkZ,
-			() -> writeResolvedViaData(ctx, packet, resolveQuietly(supplier))));
+		dispatchOrFail(packet, () -> runRegion(world, chunkX, chunkZ,
+			() -> dispatchOrFail(packet, () -> writeResolvedViaData(ctx, packet, resolveQuietly(supplier)))));
 	}
 
 	/** Runs a scheduling step, failing the packet when the step throws before anything claimed it. */
 	private static void dispatchOrFail(PacketOwnership packet, Runnable step) {
 		try {
 			step.run();
-		} catch (Exception error) {
+		} catch (Throwable error) {
 			packet.failIfUnclaimed(error);
+			if (!(error instanceof Exception)) throw error;
 		}
 	}
 
@@ -233,15 +232,17 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 			.execute(() -> writeClaimed(currentCtx, packet, viaData)));
 	}
 
-	/** Runs on the event loop, so it fails the packet itself instead of letting the throw escape. */
+	/** Runs on the event loop after claiming the packet. */
 	private void writeClaimed(ChannelHandlerContext ctx, PacketOwnership packet, byte[] viaData) {
 		if (!packet.claim()) return;
 		try {
 			packet.buf.resetReaderIndex();
-			writeWithData(ctx, packet.buf, packet.promise, viaData, null);
-		} catch (Exception error) {
+		} catch (Throwable error) {
 			failAndRelease(packet.buf, packet.promise, error);
+			if (!(error instanceof Exception)) throw error;
+			return;
 		}
+		writeWithData(ctx, packet.buf, packet.promise, viaData, null);
 	}
 
 	void requestViaCache(int cx, int cz, long requestId) {
@@ -256,13 +257,17 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 
 	/** Runs a cache request on the chunk's region thread, writing the queued packet as-is if the player left. */
 	private void requestCacheOnRegionThread(int cx, int cz, long requestId, Runnable request) {
-		SchedulerCompat.runRegion(viaBlocks.plugin.plugin, player.getWorld(), cx, cz, () -> {
+		runRegion(player.getWorld(), cx, cz, () -> {
 			if (!player.isOnline()) {
 				dequeueAndWrite(requestId);
 				return;
 			}
 			request.run();
 		});
+	}
+
+	void runRegion(World world, int chunkX, int chunkZ, Runnable task) {
+		SchedulerCompat.runRegion(viaBlocks.plugin.plugin, world, chunkX, chunkZ, task);
 	}
 
 	void completeViaCache(long requestId, byte[] data) {
@@ -299,13 +304,14 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 	}
 
 	private void writeQueuedPacket(QueuedPacket q) {
-		if (ctx != null && ctx.channel().isOpen()) {
-			try {
-				ctx.channel().eventLoop().execute(() -> writeWithData(ctx, q.buf, q.promise, q.viaData, q.y0Data));
-			} catch (Exception error) {
-				failAndRelease(q, error);
-			}
-		} else failAndRelease(q, new ClosedChannelException());
+		dispatchOrFail(q, () -> {
+			ChannelHandlerContext currentCtx = ctx;
+			if (currentCtx != null && currentCtx.channel().isOpen()) {
+				currentCtx.channel().eventLoop().execute(() -> {
+					if (q.claim()) writeWithData(currentCtx, q.buf, q.promise, q.viaData, q.y0Data);
+				});
+			} else q.failIfUnclaimed(new ClosedChannelException());
+		});
 	}
 
 	private void scheduleTimeout(long requestId, QueuedPacket q) {
@@ -349,8 +355,9 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 			ByteBuf toWrite = bufOut;
 			bufOut = null;
 			ctx.write(toWrite, promise);
-		} catch (Exception error) {
+		} catch (Throwable error) {
 			promise.tryFailure(error);
+			if (!(error instanceof Exception)) throw error;
 		} finally {
 			releaseIfLive(bufOut);
 			releaseIfLive(buf);
@@ -360,10 +367,10 @@ public class ChunkHandler extends ChannelOutboundHandlerAdapter {
 	private void writeOriginal(ChannelHandlerContext ctx, ByteBuf buf, ChannelPromise promise) {
 		try {
 			ctx.write(buf, promise);
-		} catch (Exception error) {
-			// ctx.write already released the message when it rejected it synchronously, so the
-			// release below is skipped by the reference count guard.
-			failAndRelease(buf, promise, error);
+		} catch (Throwable error) {
+			// Ownership was transferred to ctx.write, including on synchronous rejection.
+			promise.tryFailure(error);
+			if (!(error instanceof Exception)) throw error;
 		}
 	}
 
