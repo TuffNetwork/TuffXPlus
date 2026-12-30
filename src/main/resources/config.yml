@@ -33,7 +33,7 @@ registry:
   # Set to true to list your server on the TuffClient discovery
   enabled: false
   # WebSocket URL for the server discovery
-  server-url: 'wss://api.tuffest.org/ws'
+  server-url: 'wss://api.tuffclient.com/ws'
   # IP for your Eaglercraft server
   server: 'wss://urserverip.net'
 
@@ -97,3 +97,6 @@ restrictions:
   # What TuffClient modules are not allowed
   disallow:
     - clientbrand
+
+# Managed automatically when the config is migrated.
+config-version: 1

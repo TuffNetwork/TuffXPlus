@@ -51,9 +51,21 @@ public class TuffX extends JavaPlugin {
 	private void loadConfig() {
 		saveDefaultConfig();
 		reloadConfig();
+		migrateConfig();
 		getConfig().options().copyDefaults(true);
 		saveConfig();
 		reloadConfig();
+	}
+
+	private static final String CFG_V = "config-version";
+	private void migrateConfig() {
+		int version = getConfig().contains(CFG_V, true) ? getConfig().getInt(CFG_V) : 0;
+		if (version < 1) {
+			if ("wss://api.tuffest.org/ws".equals(getConfig().getString("registry.server-url"))) {
+				getConfig().set("registry.server-url", "wss://api.tuffclient.com/ws");
+			}
+			getConfig().set(CFG_V, 1);
+		}
 	}
 
 	@Override
@@ -162,7 +174,7 @@ public class TuffX extends JavaPlugin {
 		getLogger().info("ViaBlocks:");
 		getLogger().info("• ViaBlocks partial plugin and client rewrite by Potato");
 		getLogger().info("• llucasandersen (Complex client models and texture fixes,");
-		getLogger().info("	  optimizations, PacketEvents migration and async safety fixes)");
+		getLogger().info("    optimizations, PacketEvents migration and async safety fixes)");
 		getLogger().info("• coleis1op, if ts is driving me crazy, im taking credit");
 		getLogger().info("");
 		getLogger().info("Other:");
