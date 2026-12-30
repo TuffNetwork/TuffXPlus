@@ -98,5 +98,7 @@ restrictions:
   disallow:
     - clientbrand
 
+####################################################
 # Managed automatically when the config is migrated.
+# DO NOT CHANGE unless a developer tells you to
 config-version: 1
